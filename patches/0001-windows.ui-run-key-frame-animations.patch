@@ -1,0 +1,960 @@
+windows.ui: Run Opacity and Offset key frame animations over time.
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+LGPL-2.1-or-later เหมือน Wine
+
+StartAnimation เดิมเปลี่ยนค่าเป็นค่าสุดท้ายทันที จึงไม่มีเฟรมระหว่างทาง แพตช์นี้:
+- เก็บ key frame ทุกจุดพร้อม easing (linear, cubic-bezier, step)
+- คำนวณค่า Opacity, Offset และ Offset.X/Y/Z ตามเวลาตอนวาด และวาดซ้ำด้วย timer ของหน้าต่าง layer
+- รองรับ DelayTime, Duration, IterationCount/Forever, StopBehavior, this.StartingValue และ this.FinalValue
+- ScopedBatch แจ้ง Completed เมื่อแอนิเมชันใน batch จบ แทนที่จะแจ้งทันทีที่ End
+
+ทดสอบด้วย tools/composition-animation-check.c
+
+diff --git a/dlls/windows.ui/composition.c b/dlls/windows.ui/composition.c
+index c2534d1..679ab2f 100644
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -46,6 +46,27 @@ static HRESULT boolean_key_frame_animation_get_final_value( ICompositionAnimatio
+ static HRESULT vector3_key_frame_animation_get_final_value( ICompositionAnimation *animation,
+         struct Vector3 *value );
+ 
++/* Animated visual properties. The visual's own fields always hold the final value; the value
++ * at the current time is only computed when a frame is drawn, see visual_channel_value. */
++enum visual_channel_index
++{
++    CHANNEL_OPACITY,
++    CHANNEL_OFFSET_X,
++    CHANNEL_OFFSET_Y,
++    CHANNEL_OFFSET_Z,
++    CHANNEL_COUNT
++};
++
++struct sprite_visual;
++struct visual_channel;
++struct scalar_key_frame_animation;
++static void visual_start_channels( struct sprite_visual *visual, const WCHAR *property,
++        ICompositionAnimation *animation, const FLOAT *start );
++static void visual_stop_channels( struct sprite_visual *visual, const WCHAR *property, BOOL keep_value );
++static void visual_get_channel_values( struct sprite_visual *visual, FLOAT *values );
++static LONGLONG animation_time(void);
++static void composition_scoped_batches_track( ICompositor *compositor, LONGLONG finish );
++
+ static HRESULT expression_animation_get_vector( IExpressionAnimation *animation, struct Vector3 *value );
+ HRESULT expression_animation_clone( IExpressionAnimation *animation, IExpressionAnimation **result );
+ static HRESULT expression_animation_get_scalar( IExpressionAnimation *animation, FLOAT *value );
+@@ -250,9 +271,15 @@ struct desktop_window_target
+     BOOL linked;
+     BOOL layer_linked;
+     BOOL rendering;
++    BOOL animating;
+     LONG ref;
+ };
+ 
++#define WM_LAYER_ANIMATE (WM_USER + 1)
++#define LAYER_FRAME_TIMER 1
++#define LAYER_FRAME_MIN_MS 15
++#define LAYER_FRAME_MAX_MS 100
++
+ static CRITICAL_SECTION layer_cs;
+ static CRITICAL_SECTION_DEBUG layer_cs_debug =
+ {
+@@ -268,6 +295,7 @@ static const WCHAR layer_class_name[] = L"Wine.UI.Composition.Layer";
+ 
+ static HRESULT desktop_window_target_render( struct desktop_window_target *target );
+ static void desktop_window_target_repaint( struct desktop_window_target *target );
++static void desktop_window_target_animate( struct desktop_window_target *target );
+ 
+ static inline struct desktop_window_target *impl_from_IDesktopWindowTarget( IDesktopWindowTarget *iface )
+ {
+@@ -365,7 +393,8 @@ static LRESULT CALLBACK composition_layer_proc( HWND hwnd, UINT message, WPARAM
+     PAINTSTRUCT paint;
+ 
+     if (message == WM_ERASEBKGND) return 1;
+-    if (message != WM_PAINT && message != WM_NCDESTROY)
++    if (message != WM_PAINT && message != WM_NCDESTROY && message != WM_LAYER_ANIMATE &&
++            !(message == WM_TIMER && wparam == LAYER_FRAME_TIMER))
+         return DefWindowProcW( hwnd, message, wparam, lparam );
+ 
+     EnterCriticalSection( &layer_cs );
+@@ -388,6 +417,16 @@ static LRESULT CALLBACK composition_layer_proc( HWND hwnd, UINT message, WPARAM
+     LeaveCriticalSection( &layer_cs );
+ 
+     if (message == WM_NCDESTROY) return DefWindowProcW( hwnd, message, wparam, lparam );
++    if (message != WM_PAINT)
++    {
++        if (found)
++        {
++            desktop_window_target_animate( found );
++            desktop_window_target_release( found );
++        }
++        else KillTimer( hwnd, LAYER_FRAME_TIMER );
++        return 0;
++    }
+     BeginPaint( hwnd, &paint );
+     EndPaint( hwnd, &paint );
+     if (found)
+@@ -1624,6 +1663,8 @@ struct sprite_visual
+     FLOAT rotation_angle;
+     FLOAT rotation_angle_degrees;
+     boolean visible;
++    struct visual_channel *channels[CHANNEL_COUNT];
++    const FLOAT *implicit_start;
+     LONG ref;
+ };
+ 
+@@ -1727,6 +1768,7 @@ static ULONG WINAPI sprite_visual_Release( ISpriteVisual *iface )
+             }
+             ICompositionBrush_Release( impl->brush );
+         }
++        visual_stop_channels( impl, NULL, FALSE );
+         for (i = 0; i < ARRAY_SIZE(impl->component_expressions); ++i)
+             if (impl->component_expressions[i]) IExpressionAnimation_Release( impl->component_expressions[i] );
+         if (impl->scale_expression) IExpressionAnimation_Release( impl->scale_expression );
+@@ -1895,12 +1937,15 @@ static HRESULT WINAPI sprite_visual_composition_object_StartAnimation( IComposit
+     HRESULT hr;
+     struct Vector3 vector;
+     boolean visible;
+-    FLOAT value;
++    FLOAT value, start[CHANNEL_COUNT];
+     UINT component;
+ 
+     TRACE( "iface %p, name %s, animation %p.\n", iface, debugstr_hstring( name ), animation );
+     if (!name || !animation) return E_INVALIDARG;
+     property = WindowsGetStringRawBuffer( name, NULL );
++    /* what is on screen now is where the new animation starts */
++    if (impl->implicit_start) memcpy( start, impl->implicit_start, sizeof(start) );
++    else visual_get_channel_values( impl, start );
+     component = visual_component_index( property );
+     if (component < ARRAY_SIZE(visual_components))
+     {
+@@ -1910,12 +1955,15 @@ static HRESULT WINAPI sprite_visual_composition_object_StartAnimation( IComposit
+             hr = expression_animation_clone( expression, &copy );
+             IExpressionAnimation_Release( expression );
+             if (FAILED(hr)) return hr;
++            visual_stop_channels( impl, property, FALSE );
+         }
+         else
+         {
++            value = *(FLOAT *)((BYTE *)impl + visual_components[component].offset);
+             if (FAILED(hr = scalar_key_frame_animation_get_final_value( animation, &value ))) return hr;
+             copy = NULL;
+             *(FLOAT *)((BYTE *)impl + visual_components[component].offset) = value;
++            visual_start_channels( impl, property, animation, start );
+         }
+         binding = &impl->component_expressions[component];
+         if (*binding) IExpressionAnimation_Release( *binding );
+@@ -1936,19 +1984,32 @@ static HRESULT WINAPI sprite_visual_composition_object_StartAnimation( IComposit
+             IExpressionAnimation_Release( expression );
+             if (FAILED(hr)) return hr;
+             *binding = copy;
++            visual_stop_channels( impl, property, FALSE );
+             return S_OK;
+         }
+     }
+ 
++    value = impl->opacity;
++    if (!wcscmp( property, L"Scale" )) vector = impl->scale;
++    else if (!wcscmp( property, L"CenterPoint" )) vector = impl->center_point;
++    else if (!wcscmp( property, L"RotationAxis" )) vector = impl->rotation_axis;
++    else vector = impl->offset;
+     if (!wcscmp( property, L"Opacity" ) &&
+             SUCCEEDED(scalar_key_frame_animation_get_final_value( animation, &value )))
++    {
+         impl->opacity = value;
++        visual_start_channels( impl, property, animation, start );
++    }
+     else if (!wcscmp( property, L"IsVisible" ) &&
+             SUCCEEDED(boolean_key_frame_animation_get_final_value( animation, &visible )))
+         impl->visible = visible;
+     else if (SUCCEEDED(vector3_key_frame_animation_get_final_value( animation, &vector )))
+     {
+-        if (!wcscmp( property, L"Offset" )) impl->offset = vector;
++        if (!wcscmp( property, L"Offset" ))
++        {
++            impl->offset = vector;
++            visual_start_channels( impl, property, animation, start );
++        }
+         else if (!wcscmp( property, L"Scale" )) impl->scale = vector;
+         else if (!wcscmp( property, L"CenterPoint" )) impl->center_point = vector;
+         else if (!wcscmp( property, L"RotationAxis" )) impl->rotation_axis = vector;
+@@ -1977,6 +2038,7 @@ static HRESULT WINAPI sprite_visual_composition_object_StopAnimation( ICompositi
+         IExpressionAnimation_Release( *binding );
+         *binding = NULL;
+     }
++    visual_stop_channels( impl, property, TRUE );
+     return S_OK;
+ }
+ 
+@@ -2121,9 +2183,16 @@ static BOOL visual_property_equal(const WCHAR *name,const void *a,const void *b,
+     static HRESULT WINAPI visual_put_##name( IVisual *iface, type value ) \
+     { \
+         struct sprite_visual *impl = sprite_visual_from_IVisual(iface); \
++        FLOAT start[CHANNEL_COUNT]; \
++        HRESULT hr; \
+         if (visual_property_equal(L## #name,&impl->field,&value,sizeof(value))) return S_OK; \
++        visual_get_channel_values( impl, start ); \
++        visual_stop_channels( impl, L## #name, FALSE ); \
+         impl->field = value; \
+-        return visual_apply_implicit_animation(impl,L## #name); \
++        impl->implicit_start = start; \
++        hr = visual_apply_implicit_animation(impl,L## #name); \
++        impl->implicit_start = NULL; \
++        return hr; \
+     }
+ 
+ VISUAL_PROPERTY( AnchorPoint, struct Vector2, anchor_point )
+@@ -4926,6 +4995,38 @@ static const struct animation2_vtbl animation2_vtbl =
+     animation2_put_Target,
+ };
+ 
++enum animation_key_kind
++{
++    KEY_VALUE,
++    KEY_STARTING_VALUE,
++    KEY_FINAL_VALUE,
++};
++
++struct animation_easing
++{
++    enum { EASING_CUBIC, EASING_LINEAR, EASING_STEP } type;
++    struct Vector2 point1;
++    struct Vector2 point2;
++    INT32 initial_step;
++    INT32 final_step;
++    INT32 step_count;
++    BOOL initial_single_frame;
++    BOOL final_single_frame;
++};
++
++struct animation_key
++{
++    FLOAT key;
++    struct Vector3 value;       /* only X for scalar animations */
++    enum animation_key_kind kind;
++    struct animation_easing easing;
++};
++
++static HRESULT animation_insert_key( struct scalar_key_frame_animation *impl, FLOAT key,
++        const struct Vector3 *value, enum animation_key_kind kind, ICompositionEasingFunction *function );
++static HRESULT animation_insert_expression_key( struct scalar_key_frame_animation *impl, FLOAT key,
++        HSTRING expression, ICompositionEasingFunction *function );
++
+ struct scalar_key_frame_animation
+ {
+     IScalarKeyFrameAnimation IScalarKeyFrameAnimation_iface;
+@@ -4946,7 +5047,10 @@ struct scalar_key_frame_animation
+     FLOAT final_key;
+     FLOAT final_value;
+     struct Vector3 final_vector;
++    struct animation_key *keys;     /* sorted by key */
++    UINT keys_count;
+     boolean has_final_value;
++    boolean keep_final_value;       /* the last key frame is this.FinalValue */
+     boolean is_boolean;
+     boolean is_vector3;
+     LONG ref;
+@@ -4999,7 +5103,7 @@ static HRESULT scalar_key_frame_animation_get_final_value( ICompositionAnimation
+     impl = impl_from_IScalarKeyFrameAnimation( scalar );
+     if (!impl->has_final_value)
+         hr = E_BOUNDS;
+-    else
++    else if (!impl->keep_final_value)
+         *value = impl->final_value;
+     IScalarKeyFrameAnimation_Release( scalar );
+     return hr;
+@@ -5046,7 +5150,7 @@ static HRESULT vector3_key_frame_animation_get_final_value( ICompositionAnimatio
+     }
+     impl = impl_from_IVector3KeyFrameAnimation( vector );
+     if (!impl->has_final_value) hr = E_BOUNDS;
+-    else *value = impl->final_vector;
++    else if (!impl->keep_final_value) *value = impl->final_vector;
+     IVector3KeyFrameAnimation_Release( vector );
+     return hr;
+ }
+@@ -5116,6 +5220,7 @@ static ULONG scalar_key_frame_animation_release( struct scalar_key_frame_animati
+         animation2_clear_parameters(&impl->animation2,NULL);
+         WindowsDeleteString(impl->animation2.target);
+         ICompositor_Release( impl->compositor );
++        free( impl->keys );
+         free( impl );
+     }
+     return ref;
+@@ -5203,14 +5308,18 @@ static HRESULT WINAPI scalar_key_frame_animation_InsertKeyFrame( IScalarKeyFrame
+         FLOAT key, FLOAT value )
+ {
+     struct scalar_key_frame_animation *impl = impl_from_IScalarKeyFrameAnimation( iface );
++    struct Vector3 vector = {value, 0.0f, 0.0f};
++    HRESULT hr;
+ 
+     TRACE( "iface %p, key %f, value %f.\n", iface, key, value );
+     if (key < 0.0f || key > 1.0f) return E_INVALIDARG;
++    if (FAILED(hr = animation_insert_key( impl, key, &vector, KEY_VALUE, NULL ))) return hr;
+     if (!impl->has_final_value || key >= impl->final_key)
+     {
+         impl->final_key = key;
+         impl->final_value = value;
+         impl->has_final_value = TRUE;
++        impl->keep_final_value = FALSE;
+     }
+     ++impl->key_frame_count;
+     return S_OK;
+@@ -5221,14 +5330,18 @@ static HRESULT WINAPI scalar_key_frame_animation_InsertKeyFrameWithEasingFunctio
+         ICompositionEasingFunction *function )
+ {
+     struct scalar_key_frame_animation *impl = impl_from_IScalarKeyFrameAnimation( iface );
++    struct Vector3 vector = {value, 0.0f, 0.0f};
++    HRESULT hr;
+ 
+     TRACE( "iface %p, key %f, value %f, function %p.\n", iface, key, value, function );
+     if (key < 0.0f || key > 1.0f) return E_INVALIDARG;
++    if (FAILED(hr = animation_insert_key( impl, key, &vector, KEY_VALUE, function ))) return hr;
+     if (!impl->has_final_value || key >= impl->final_key)
+     {
+         impl->final_key = key;
+         impl->final_value = value;
+         impl->has_final_value = TRUE;
++        impl->keep_final_value = FALSE;
+     }
+     ++impl->key_frame_count;
+     return S_OK;
+@@ -5281,28 +5394,32 @@ static HRESULT WINAPI vector3_key_frame_animation_GetTrustLevel( IVector3KeyFram
+     return scalar_key_frame_animation_get_trust_level( level );
+ }
+ 
+-static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrame( IVector3KeyFrameAnimation *iface,
+-        FLOAT key, struct Vector3 value )
++static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrameWithEasingFunction(
++        IVector3KeyFrameAnimation *iface, FLOAT key, struct Vector3 value,
++        ICompositionEasingFunction *function )
+ {
+     struct scalar_key_frame_animation *impl = impl_from_IVector3KeyFrameAnimation( iface );
++    HRESULT hr;
+ 
+-    TRACE( "iface %p, key %f, value {%f, %f, %f}.\n", iface, key, value.X, value.Y, value.Z );
++    TRACE( "iface %p, key %f, value {%f, %f, %f}, function %p.\n", iface, key,
++            value.X, value.Y, value.Z, function );
+     if (!(key >= 0.0f && key <= 1.0f)) return E_INVALIDARG;
++    if (FAILED(hr = animation_insert_key( impl, key, &value, KEY_VALUE, function ))) return hr;
+     ++impl->key_frame_count;
+     if (!impl->has_final_value || key >= impl->final_key)
+     {
+         impl->final_key = key;
+         impl->final_vector = value;
+         impl->has_final_value = TRUE;
++        impl->keep_final_value = FALSE;
+     }
+     return S_OK;
+ }
+ 
+-static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrameWithEasingFunction(
+-        IVector3KeyFrameAnimation *iface, FLOAT key, struct Vector3 value,
+-        ICompositionEasingFunction *function )
++static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrame( IVector3KeyFrameAnimation *iface,
++        FLOAT key, struct Vector3 value )
+ {
+-    return vector3_key_frame_animation_InsertKeyFrame( iface, key, value );
++    return vector3_key_frame_animation_InsertKeyFrameWithEasingFunction( iface, key, value, NULL );
+ }
+ 
+ static const IVector3KeyFrameAnimationVtbl vector3_key_frame_animation_vtbl =
+@@ -5459,8 +5576,7 @@ static HRESULT WINAPI key_frame_animation_InsertExpressionKeyFrame(
+     struct scalar_key_frame_animation *impl = scalar_animation_from_IKeyFrameAnimation( iface );
+ 
+     if (key < 0.0f || key > 1.0f || !expression) return E_INVALIDARG;
+-    ++impl->key_frame_count;
+-    return S_OK;
++    return animation_insert_expression_key( impl, key, expression, NULL );
+ }
+ 
+ static HRESULT WINAPI key_frame_animation_InsertExpressionKeyFrameWithEasingFunction(
+@@ -5470,8 +5586,7 @@ static HRESULT WINAPI key_frame_animation_InsertExpressionKeyFrameWithEasingFunc
+     struct scalar_key_frame_animation *impl = scalar_animation_from_IKeyFrameAnimation( iface );
+ 
+     if (key < 0.0f || key > 1.0f || !expression) return E_INVALIDARG;
+-    ++impl->key_frame_count;
+-    return S_OK;
++    return animation_insert_expression_key( impl, key, expression, function );
+ }
+ 
+ static const struct key_frame_animation_vtbl key_frame_animation_vtbl =
+@@ -6976,11 +7091,40 @@ struct composition_scoped_batch
+     ICompositionScopedBatch ICompositionScopedBatch_iface;
+     struct list handlers;
+     CRITICAL_SECTION cs;
++    struct list entry;          /* in scoped_batches until ended, then in pending_batches */
++    ICompositor *compositor;    /* only compared, never used */
++    enum CompositionBatchTypes type;
++    LONGLONG finish;            /* when the last animation started in the batch finishes */
++    UINT_PTR timer;
++    DWORD thread_id;
+     boolean active;
+     boolean ended;
+     LONG ref;
+ };
+ 
++static CRITICAL_SECTION batch_cs;
++static CRITICAL_SECTION_DEBUG batch_cs_debug =
++{
++    0, 0, &batch_cs,
++    { &batch_cs_debug.ProcessLocksList, &batch_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": batch_cs") }
++};
++static CRITICAL_SECTION batch_cs = { &batch_cs_debug, -1, 0, 0, 0, 0 };
++static struct list scoped_batches = LIST_INIT( scoped_batches );
++static struct list pending_batches = LIST_INIT( pending_batches );
++
++/* an animation was started: the active batches of its compositor complete after it */
++static void composition_scoped_batches_track( ICompositor *compositor, LONGLONG finish )
++{
++    struct composition_scoped_batch *batch;
++
++    EnterCriticalSection( &batch_cs );
++    LIST_FOR_EACH_ENTRY( batch, &scoped_batches, struct composition_scoped_batch, entry )
++        if (batch->compositor == compositor && batch->active && (batch->type & CompositionBatchTypes_Animation))
++            batch->finish = max( batch->finish, finish );
++    LeaveCriticalSection( &batch_cs );
++}
++
+ static inline struct composition_scoped_batch *impl_from_ICompositionScopedBatch(
+         ICompositionScopedBatch *iface )
+ {
+@@ -7015,6 +7159,10 @@ static ULONG WINAPI composition_scoped_batch_Release( ICompositionScopedBatch *i
+     {
+         struct composition_scoped_batch_handler *handler, *next;
+ 
++        EnterCriticalSection( &batch_cs );
++        list_remove( &impl->entry );
++        LeaveCriticalSection( &batch_cs );
++
+         LIST_FOR_EACH_ENTRY_SAFE( handler, next, &impl->handlers,
+                 struct composition_scoped_batch_handler, entry )
+         {
+@@ -7079,21 +7227,15 @@ static HRESULT WINAPI composition_scoped_batch_get_IsEnded( ICompositionScopedBa
+     return S_OK;
+ }
+ 
+-static HRESULT WINAPI composition_scoped_batch_End( ICompositionScopedBatch *iface )
++static HRESULT composition_scoped_batch_complete( struct composition_scoped_batch *impl )
+ {
+-    struct composition_scoped_batch *impl = impl_from_ICompositionScopedBatch( iface );
++    ICompositionScopedBatch *iface = &impl->ICompositionScopedBatch_iface;
+     struct composition_scoped_batch_handler *entry;
+     ITypedEventHandler_IInspectable_CompositionBatchCompletedEventArgs **handlers = NULL;
+     unsigned int count = 0, i = 0;
+     HRESULT hr;
+ 
+-    TRACE( "batch %p End begin.\n", iface );
+     EnterCriticalSection( &impl->cs );
+-    if (impl->ended)
+-    {
+-        LeaveCriticalSection( &impl->cs );
+-        return E_ILLEGAL_METHOD_CALL;
+-    }
+     LIST_FOR_EACH_ENTRY( entry, &impl->handlers, struct composition_scoped_batch_handler, entry ) ++count;
+     if (count && !(handlers = malloc( count * sizeof(*handlers) )))
+     {
+@@ -7105,8 +7247,6 @@ static HRESULT WINAPI composition_scoped_batch_End( ICompositionScopedBatch *ifa
+         handlers[i] = entry->handler;
+         ITypedEventHandler_IInspectable_CompositionBatchCompletedEventArgs_AddRef( handlers[i++] );
+     }
+-    impl->active = FALSE;
+-    impl->ended = TRUE;
+     LeaveCriticalSection( &impl->cs );
+ 
+     ICompositionScopedBatch_AddRef( iface );
+@@ -7122,10 +7262,65 @@ static HRESULT WINAPI composition_scoped_batch_End( ICompositionScopedBatch *ifa
+     }
+     ICompositionScopedBatch_Release( iface );
+     free( handlers );
+-    TRACE( "batch %p End return.\n", iface );
+     return S_OK;
+ }
+ 
++static void CALLBACK composition_scoped_batch_timer( HWND hwnd, UINT message, UINT_PTR id, DWORD time )
++{
++    struct composition_scoped_batch *batch, *found = NULL;
++
++    KillTimer( NULL, id );
++    EnterCriticalSection( &batch_cs );
++    LIST_FOR_EACH_ENTRY( batch, &pending_batches, struct composition_scoped_batch, entry )
++    {
++        if (batch->timer != id || batch->thread_id != GetCurrentThreadId()) continue;
++        batch->timer = 0;
++        found = batch;
++        break;
++    }
++    LeaveCriticalSection( &batch_cs );
++    if (!found) return;
++    composition_scoped_batch_complete( found );
++    ICompositionScopedBatch_Release( &found->ICompositionScopedBatch_iface );
++}
++
++static HRESULT WINAPI composition_scoped_batch_End( ICompositionScopedBatch *iface )
++{
++    struct composition_scoped_batch *impl = impl_from_ICompositionScopedBatch( iface );
++    LONGLONG remaining;
++    BOOL pending = FALSE;
++
++    TRACE( "batch %p.\n", iface );
++    EnterCriticalSection( &impl->cs );
++    if (impl->ended)
++    {
++        LeaveCriticalSection( &impl->cs );
++        return E_ILLEGAL_METHOD_CALL;
++    }
++    impl->active = FALSE;
++    impl->ended = TRUE;
++    LeaveCriticalSection( &impl->cs );
++
++    EnterCriticalSection( &batch_cs );
++    list_remove( &impl->entry );
++    list_add_tail( &pending_batches, &impl->entry );
++    if (impl->finish && (remaining = impl->finish - animation_time()) > 0)
++    {
++        /* a thread timer runs from the message loop of the thread that ended the batch */
++        impl->thread_id = GetCurrentThreadId();
++        impl->timer = SetTimer( NULL, 0, min( (remaining + 9999) / 10000, INT_MAX ),
++                                composition_scoped_batch_timer );
++        if (impl->timer)
++        {
++            ICompositionScopedBatch_AddRef( iface );
++            pending = TRUE;
++        }
++    }
++    LeaveCriticalSection( &batch_cs );
++    if (pending) return S_OK;
++    return composition_scoped_batch_complete( impl );
++}
++
+ static HRESULT WINAPI composition_scoped_batch_Resume( ICompositionScopedBatch *iface )
+ {
+     struct composition_scoped_batch *impl = impl_from_ICompositionScopedBatch( iface );
+@@ -7207,7 +7402,8 @@ static const ICompositionScopedBatchVtbl composition_scoped_batch_vtbl =
+     composition_scoped_batch_remove_Completed,
+ };
+ 
+-static HRESULT composition_scoped_batch_create( ICompositionScopedBatch **result )
++static HRESULT composition_scoped_batch_create( ICompositor *compositor, enum CompositionBatchTypes type,
++        ICompositionScopedBatch **result )
+ {
+     struct composition_scoped_batch *impl;
+ 
+@@ -7217,8 +7413,13 @@ static HRESULT composition_scoped_batch_create( ICompositionScopedBatch **result
+     impl->ICompositionScopedBatch_iface.lpVtbl = &composition_scoped_batch_vtbl;
+     list_init( &impl->handlers );
+     InitializeCriticalSection( &impl->cs );
++    impl->compositor = compositor;
++    impl->type = type;
+     impl->active = TRUE;
+     impl->ref = 1;
++    EnterCriticalSection( &batch_cs );
++    list_add_tail( &scoped_batches, &impl->entry );
++    LeaveCriticalSection( &batch_cs );
+     *result = &impl->ICompositionScopedBatch_iface;
+     return S_OK;
+ }
+@@ -7227,7 +7428,7 @@ static HRESULT WINAPI compositor_CreateScopedBatch( ICompositor *iface,
+         enum CompositionBatchTypes type, ICompositionScopedBatch **result )
+ {
+     TRACE( "iface %p, type %u, result %p.\n", iface, type, result );
+-    return composition_scoped_batch_create( result );
++    return composition_scoped_batch_create( iface, type, result );
+ }
+ 
+ static HRESULT WINAPI compositor_CreateSurfaceBrushWithSurface( ICompositor *iface,
+@@ -11874,9 +12075,337 @@ static HRESULT draw_composition_shape( ID2D1DeviceContext *context, IComposition
+     return hr;
+ }
+ 
++static CRITICAL_SECTION channel_cs;
++static CRITICAL_SECTION_DEBUG channel_cs_debug =
++{
++    0, 0, &channel_cs,
++    { &channel_cs_debug.ProcessLocksList, &channel_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": channel_cs") }
++};
++static CRITICAL_SECTION channel_cs = { &channel_cs_debug, -1, 0, 0, 0, 0 };
++
++/* one running key frame animation of one float */
++struct visual_channel
++{
++    LONGLONG begin;             /* 100 ns units */
++    LONGLONG delay;
++    LONGLONG duration;
++    LONGLONG iterations;        /* 0 is forever */
++    INT32 stop_behavior;
++    FLOAT start;
++    FLOAT final;
++    UINT component;             /* index in animation_key.value */
++    UINT count;
++    struct animation_key keys[1];
++};
++
++static LONGLONG animation_time(void)
++{
++    LARGE_INTEGER counter, frequency;
++
++    QueryPerformanceFrequency( &frequency );
++    QueryPerformanceCounter( &counter );
++    return counter.QuadPart / frequency.QuadPart * 10000000 +
++            counter.QuadPart % frequency.QuadPart * 10000000 / frequency.QuadPart;
++}
++
++static void animation_easing_init( struct animation_easing *easing, ICompositionEasingFunction *function )
++{
++    memset( easing, 0, sizeof(*easing) );
++    /* the documented default easing */
++    easing->type = EASING_CUBIC;
++    easing->point1 = (struct Vector2){0.41f, 0.52f};
++    easing->point2 = (struct Vector2){0.0f, 0.94f};
++    if (!function) return;
++    if (function->lpVtbl == &cubic_composition_easing_function_vtbl)
++    {
++        struct cubic_bezier_easing_function *cubic = cubic_from_ICompositionEasingFunction( function );
++        easing->point1 = cubic->point1;
++        easing->point2 = cubic->point2;
++    }
++    else if (function->lpVtbl == &step_composition_easing_function_vtbl)
++    {
++        struct step_easing_function *step = step_from_ICompositionEasingFunction( function );
++        easing->type = EASING_STEP;
++        easing->initial_step = step->initial_step;
++        easing->final_step = step->final_step;
++        easing->step_count = step->step_count;
++        easing->initial_single_frame = step->initial_single_frame;
++        easing->final_single_frame = step->final_single_frame;
++    }
++    else easing->type = EASING_LINEAR;
++}
++
++static FLOAT bezier_coordinate( FLOAT p1, FLOAT p2, FLOAT t )
++{
++    FLOAT u = 1.0f - t;
++    return 3.0f * u * u * t * p1 + 3.0f * u * t * t * p2 + t * t * t;
++}
++
++static FLOAT animation_ease( const struct animation_easing *easing, FLOAT progress )
++{
++    FLOAT low = 0.0f, high = 1.0f, t = progress;
++    INT32 steps, step;
++    UINT i;
++
++    if (progress <= 0.0f && easing->type != EASING_STEP) return 0.0f;
++    if (progress >= 1.0f && easing->type != EASING_STEP) return 1.0f;
++    switch (easing->type)
++    {
++    case EASING_CUBIC:
++        /* x grows with t for control points in [0, 1], so a bisection always finds it */
++        for (i = 0; i < 20; ++i)
++        {
++            t = (low + high) / 2.0f;
++            if (bezier_coordinate( easing->point1.X, easing->point2.X, t ) < progress) low = t;
++            else high = t;
++        }
++        return bezier_coordinate( easing->point1.Y, easing->point2.Y, t );
++    case EASING_STEP:
++        if (easing->step_count < 1) return progress;
++        steps = max( 0, easing->final_step - easing->initial_step );
++        /* a single frame step only shows at the very start or end */
++        if (easing->initial_single_frame && easing->final_single_frame)
++            step = progress <= 0.0f ? 0 : 1 + (INT32)(progress * max( 0, steps - 1 ));
++        else if (easing->initial_single_frame)
++            step = progress <= 0.0f ? 0 : 1 + (INT32)(progress * steps);
++        else if (easing->final_single_frame) step = progress * steps;
++        else step = progress * (steps + 1);
++        step = min( step, steps );
++        return (FLOAT)(easing->initial_step + step) / easing->step_count;
++    default:
++        return progress;
++    }
++}
++
++static HRESULT animation_insert_key( struct scalar_key_frame_animation *impl, FLOAT key,
++        const struct Vector3 *value, enum animation_key_kind kind, ICompositionEasingFunction *function )
++{
++    struct animation_key *keys;
++    UINT i;
++
++    if (!(keys = realloc( impl->keys, (impl->keys_count + 1) * sizeof(*keys) ))) return E_OUTOFMEMORY;
++    impl->keys = keys;
++    for (i = impl->keys_count; i && keys[i - 1].key > key; --i) keys[i] = keys[i - 1];
++    keys[i].key = key;
++    keys[i].kind = kind;
++    if (value) keys[i].value = *value;
++    else memset( &keys[i].value, 0, sizeof(keys[i].value) );
++    animation_easing_init( &keys[i].easing, function );
++    ++impl->keys_count;
++    return S_OK;
++}
++
++static HRESULT animation_insert_expression_key( struct scalar_key_frame_animation *impl, FLOAT key,
++        HSTRING expression, ICompositionEasingFunction *function )
++{
++    const WCHAR *text = WindowsGetStringRawBuffer( expression, NULL );
++    HRESULT hr;
++
++    if (!wcsicmp( text, L"this.FinalValue" ))
++    {
++        if (FAILED(hr = animation_insert_key( impl, key, NULL, KEY_FINAL_VALUE, function ))) return hr;
++        if (!impl->has_final_value || key >= impl->final_key)
++        {
++            impl->final_key = key;
++            impl->has_final_value = TRUE;
++            impl->keep_final_value = TRUE;
++        }
++    }
++    else if (!wcsicmp( text, L"this.StartingValue" ))
++    {
++        if (FAILED(hr = animation_insert_key( impl, key, NULL, KEY_STARTING_VALUE, function ))) return hr;
++    }
++    else FIXME( "unsupported key frame expression %s.\n", debugstr_w(text) );
++    ++impl->key_frame_count;
++    return S_OK;
++}
++
++static FLOAT visual_channel_key_value( const struct visual_channel *channel, UINT index )
++{
++    const struct animation_key *key = &channel->keys[index];
++
++    if (key->kind == KEY_STARTING_VALUE) return channel->start;
++    if (key->kind == KEY_FINAL_VALUE) return channel->final;
++    if (channel->component == 1) return key->value.Y;
++    if (channel->component == 2) return key->value.Z;
++    return key->value.X;
++}
++
++static FLOAT visual_channel_value( const struct visual_channel *channel, LONGLONG now, BOOL *finished )
++{
++    LONGLONG elapsed = now - channel->begin - channel->delay;
++    FLOAT progress, from = channel->start, to, from_key = 0.0f, length;
++    UINT i;
++
++    *finished = FALSE;
++    if (elapsed < 0) return channel->start;
++    if (channel->duration <= 0 ||
++        (channel->iterations && elapsed / channel->duration >= channel->iterations))
++    {
++        *finished = TRUE;
++        return channel->final;
++    }
++    progress = (double)(elapsed % channel->duration) / channel->duration;
++    for (i = 0; i < channel->count; ++i)
++    {
++        to = visual_channel_key_value( channel, i );
++        if (channel->keys[i].key > progress)
++        {
++            length = channel->keys[i].key - from_key;
++            return from + (to - from) * animation_ease( &channel->keys[i].easing, (progress - from_key) / length );
++        }
++        from = to;
++        from_key = channel->keys[i].key;
++    }
++    return from;
++}
++
++/* the channels of a visual property: index of the first one and how many there are */
++static UINT visual_property_channels( const WCHAR *property, UINT *first )
++{
++    *first = 0;
++    if (!property) return CHANNEL_COUNT;
++    if (!wcscmp( property, L"Opacity" )) { *first = CHANNEL_OPACITY; return 1; }
++    if (!wcscmp( property, L"Offset" )) { *first = CHANNEL_OFFSET_X; return 3; }
++    if (!wcscmp( property, L"Offset.X" )) { *first = CHANNEL_OFFSET_X; return 1; }
++    if (!wcscmp( property, L"Offset.Y" )) { *first = CHANNEL_OFFSET_Y; return 1; }
++    if (!wcscmp( property, L"Offset.Z" )) { *first = CHANNEL_OFFSET_Z; return 1; }
++    return 0;
++}
++
++static FLOAT *visual_channel_field( struct sprite_visual *visual, UINT index )
++{
++    if (index == CHANNEL_OFFSET_X) return &visual->offset.X;
++    if (index == CHANNEL_OFFSET_Y) return &visual->offset.Y;
++    if (index == CHANNEL_OFFSET_Z) return &visual->offset.Z;
++    return &visual->opacity;
++}
++
++static void visual_get_channel_values( struct sprite_visual *visual, FLOAT *values )
++{
++    LONGLONG now = 0;
++    BOOL finished;
++    UINT i;
++
++    EnterCriticalSection( &channel_cs );
++    for (i = 0; i < CHANNEL_COUNT; ++i)
++    {
++        values[i] = *visual_channel_field( visual, i );
++        if (!visual->channels[i]) continue;
++        if (!now) now = animation_time();
++        values[i] = visual_channel_value( visual->channels[i], now, &finished );
++        if (!finished) continue;
++        free( visual->channels[i] );
++        visual->channels[i] = NULL;
++    }
++    LeaveCriticalSection( &channel_cs );
++}
++
++static void visual_stop_channels( struct sprite_visual *visual, const WCHAR *property, BOOL keep_value )
++{
++    struct visual_channel *channel;
++    UINT first, count, i;
++    BOOL finished;
++    FLOAT value;
++
++    count = visual_property_channels( property, &first );
++    EnterCriticalSection( &channel_cs );
++    for (i = first; i < first + count; ++i)
++    {
++        if (!(channel = visual->channels[i])) continue;
++        visual->channels[i] = NULL;
++        value = visual_channel_value( channel, animation_time(), &finished );
++        if (keep_value && !finished)
++        {
++            /* AnimationStopBehavior: LeaveCurrentValue, SetToInitialValue, SetToFinalValue */
++            if (channel->stop_behavior == 0) *visual_channel_field( visual, i ) = value;
++            else if (channel->stop_behavior == 1)
++                *visual_channel_field( visual, i ) = visual_channel_key_value( channel, 0 );
++        }
++        free( channel );
++    }
++    LeaveCriticalSection( &channel_cs );
++}
++
++/* Start a key frame animation. The visual's fields already hold the final value. */
++static void visual_start_channels( struct sprite_visual *visual, const WCHAR *property,
++        ICompositionAnimation *animation, const FLOAT *start )
++{
++    struct scalar_key_frame_animation *impl;
++    struct visual_channel *channel;
++    struct desktop_window_target *target;
++    UINT first, count, i;
++
++    if (!(count = visual_property_channels( property, &first ))) return;
++    visual_stop_channels( visual, property, FALSE );
++    if (animation->lpVtbl != &scalar_composition_animation_vtbl) return;
++    impl = scalar_animation_from_ICompositionAnimation( animation );
++    if (!impl->keys_count) return;
++
++    EnterCriticalSection( &channel_cs );
++    for (i = 0; i < count; ++i)
++    {
++        /* without memory the property just jumps to its final value */
++        if (!(channel = malloc( offsetof(struct visual_channel, keys[impl->keys_count]) ))) break;
++        channel->begin = animation_time();
++        channel->delay = max( 0, impl->delay_time.Duration );
++        channel->duration = impl->duration.Duration;
++        /* AnimationIterationBehavior: Count, Forever */
++        channel->iterations = impl->iteration_behavior == 1 ? 0 : max( 1, impl->iteration_count );
++        channel->stop_behavior = impl->stop_behavior;
++        channel->start = start[first + i];
++        channel->final = *visual_channel_field( visual, first + i );
++        channel->component = i;
++        channel->count = impl->keys_count;
++        memcpy( channel->keys, impl->keys, impl->keys_count * sizeof(*impl->keys) );
++        visual->channels[first + i] = channel;
++    }
++    LeaveCriticalSection( &channel_cs );
++    if (impl->iteration_behavior != 1)
++        composition_scoped_batches_track( visual->compositor, animation_time() +
++                max( 0, impl->delay_time.Duration ) +
++                max( 0, impl->duration.Duration ) * max( 1, impl->iteration_count ) );
++
++    /* the layer windows find out themselves whether the visual is in their tree */
++    EnterCriticalSection( &layer_cs );
++    LIST_FOR_EACH_ENTRY( target, &layer_targets, struct desktop_window_target, layer_entry )
++        if (target->render_hwnd && !target->animating)
++            PostMessageW( target->render_hwnd, WM_LAYER_ANIMATE, 0, 0 );
++    LeaveCriticalSection( &layer_cs );
++}
++
++static BOOL visual_is_animating( IVisual *visual, UINT depth )
++{
++    struct visual_collection *children;
++    struct sprite_visual *impl;
++    BOOL ret = FALSE;
++    UINT i;
++
++    if (!visual || depth > 64) return FALSE;
++    impl = sprite_visual_from_IVisual( visual );
++    if (!impl->visible) return FALSE;
++    EnterCriticalSection( &channel_cs );
++    for (i = 0; i < CHANNEL_COUNT; ++i) if (impl->channels[i]) ret = TRUE;
++    LeaveCriticalSection( &channel_cs );
++    if (ret) return TRUE;
++    if (impl->is_redirect)
++    {
++        IVisual *source = visual_get_source( impl );
++        ret = visual_is_animating( source, depth + 1 );
++        if (source) IVisual_Release( source );
++        if (ret) return TRUE;
++    }
++    children = impl_from_IVisualCollection( impl->children );
++    for (i = 0; i < children->count; ++i)
++        if (visual_is_animating( children->items[i], depth + 1 )) return TRUE;
++    return FALSE;
++}
++
+ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *visual,
+         FLOAT x, FLOAT y, FLOAT parent_width, FLOAT parent_height, FLOAT opacity, UINT depth )
+ {
++    FLOAT channels[CHANNEL_COUNT];
+     struct sprite_visual *impl;
+     struct visual_collection *children;
+     IInsetClip *clip = NULL;
+@@ -11904,11 +12433,12 @@ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *vi
+     children = impl_from_IVisualCollection( impl->children );
+     width = impl->size.X + parent_width * impl->relative_size_adjustment.X;
+     height = impl->size.Y + parent_height * impl->relative_size_adjustment.Y;
+-    x += impl->offset.X + parent_width * impl->relative_offset_adjustment.X -
++    visual_get_channel_values( impl, channels );
++    x += channels[CHANNEL_OFFSET_X] + parent_width * impl->relative_offset_adjustment.X -
+             impl->anchor_point.X * width;
+-    y += impl->offset.Y + parent_height * impl->relative_offset_adjustment.Y -
++    y += channels[CHANNEL_OFFSET_Y] + parent_height * impl->relative_offset_adjustment.Y -
+             impl->anchor_point.Y * height;
+-    opacity *= impl->opacity;
++    opacity *= channels[CHANNEL_OPACITY];
+     ID2D1DeviceContext_GetTransform( context, &parent );
+     center_x = impl->center_point.X * (1.0f - impl->scale.X);
+     center_y = impl->center_point.Y * (1.0f - impl->scale.Y);
+@@ -12237,11 +12767,40 @@ static HRESULT desktop_window_target_render( struct desktop_window_target *targe
+         target->rendering = TRUE;
+         hr = desktop_window_target_render_locked( target );
+         target->rendering = FALSE;
++        if (hr == S_OK && !target->animating && visual_is_animating( target->root, 0 ))
++            target->animating = PostMessageW( target->render_hwnd, WM_LAYER_ANIMATE, 0, 0 );
+     }
+     LeaveCriticalSection( &target->render_cs );
+     return hr;
+ }
+ 
++/* Draw the next frame of a running animation. This runs from the layer window's messages, on
++ * the thread that created the target: applications change the visual tree there too. */
++static void desktop_window_target_animate( struct desktop_window_target *target )
++{
++    ULONGLONG begin = GetTickCount64();
++    HRESULT hr = S_FALSE;
++
++    EnterCriticalSection( &target->render_cs );
++    if (target->render_hwnd && !target->rendering)
++    {
++        /* a tree that was never committed has nothing to update */
++        if (target->render_snapshot && visual_is_animating( target->root, 0 ))
++        {
++            target->rendering = TRUE;
++            hr = desktop_window_target_render_locked( target );
++            target->rendering = FALSE;
++        }
++        target->animating = hr == S_OK;
++        /* leave the thread at least as much time as the frame took */
++        if (target->animating)
++            SetTimer( target->render_hwnd, LAYER_FRAME_TIMER,
++                      min( max( GetTickCount64() - begin, LAYER_FRAME_MIN_MS ), LAYER_FRAME_MAX_MS ), NULL );
++        else KillTimer( target->render_hwnd, LAYER_FRAME_TIMER );
++    }
++    LeaveCriticalSection( &target->render_cs );
++}
++
+ static void desktop_window_target_repaint( struct desktop_window_target *target )
+ {
+     HRESULT hr;
