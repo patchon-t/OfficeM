@@ -1,0 +1,28 @@
+# ไฟล์ Office และตัวติดตั้ง / Office files and installers
+*.exe
+*.msi
+*.cab
+*.dll
+*.img
+*.iso
+# ฟอนต์ / fonts
+*.ttf
+*.ttc
+*.otf
+*.fon
+# Wine prefix และข้อมูล Bottles / prefixes and Bottles data
+drive_c/
+dosdevices/
+*.reg
+bottles-data/
+prefix*/
+# log และเอกสารทดสอบ อาจมีอีเมล ชื่อผู้ใช้ หรือ token / may contain personal data
+*.log
+logs/
+*.docx
+*.pdf
+screenshots/
+# คีย์ / secrets
+.env
+*.pem
+*.key
