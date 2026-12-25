@@ -54,7 +54,7 @@
 | แอป | ผล |
 |---|---|
 | Excel | **ใช้ไม่ได้** ปิดเองหลังวาดหน้าต่าง ดู [excel-powerpoint.md](excel-powerpoint.md) |
-| PowerPoint | **ใช้ไม่ได้** ปิดเองตอนเปิด ดู [excel-powerpoint.md](excel-powerpoint.md) |
+| PowerPoint | กับ `oow-fix`: เปิดได้และปิดตามปกติ 1 รอบ ราว 70 วินาที ไม่มีแครช **ยังไม่ได้ทดสอบการแก้ไข บันทึก และเปิดนาน** กับ `office-on-wine`: ปิดเองตอนเปิด ดู [excel-powerpoint.md](excel-powerpoint.md) |
 | Outlook | ยังไม่ทดสอบ |
 | OneNote | ยังไม่ทดสอบ |
 
@@ -72,7 +72,7 @@
 | 3 | launcher | **ใช้ไม่ได้** ปิดเองหลัง 23 วินาที ไม่ได้เก็บ log |
 | 4 | เรียก WINWORD.EXE ตรง | เปิดใน Safe Mode เกิน 5 นาทีแล้วค้าง |
 
-ดู [word-crash.md](word-crash.md) runner `oow-fix`, `oow-bringup` และ `oow-anim` **ยังไม่ทดสอบกับ Office**
+ดู [word-crash.md](word-crash.md) `oow-fix` จาก [รอบ 51734915194](https://github.com/patchon-t/OfficeM/actions/runs/51734915194) ลองกับ PowerPoint แล้ว 1 รอบ (ตารางบนสุด) ยังไม่ได้ลองกับ Word และ Excel ส่วน `oow-bringup` และ `oow-anim` **ยังไม่ทดสอบกับ Office**
 
 ### Xvfb
 
