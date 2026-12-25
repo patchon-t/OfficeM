@@ -1,0 +1,148 @@
+win32u: Copy offscreen client surfaces again after the application goes idle.
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+LGPL-2.1-or-later เหมือน Wine
+
+Office วาดริบบอน แถบสูตร และเนื้อเอกสารเป็น swapchain แยกกันในหน้าต่างลูก Wine เก็บภาพของหน้าต่างลูกไว้
+นอกจอ แล้วคัดลอกขึ้นหน้าต่างจริงทันทีหลัง vkQueuePresentKHR แต่คำสั่งนั้นกลับมาก่อนที่ GPU และ X server
+จะวาดเฟรมเสร็จ จึงได้เฟรมก่อนหน้า หรือสีดำถ้าเป็นเฟรมแรก และค้างอยู่อย่างนั้นจนกว่าโปรแกรมจะส่งเฟรมใหม่
+เกมไม่เจอเพราะส่งเฟรมตลอด แต่ Office ส่งเฉพาะตอนที่ส่วนนั้นเปลี่ยน
+
+แพตช์นี้ตั้งเวลาให้เธรดของหน้าต่างคัดลอกซ้ำที่ 30, 120 และ 400 ms หลังเฟรมสุดท้าย
+ถ้า GPU ช้ากว่า 400 ms หรือโปรแกรมไม่ประมวลผลข้อความเลย ภาพยังค้างได้
+
+ทดสอบด้วย tools/late-present-check.c และ tools/late-present.c
+
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index d3ac05a..a2ce162 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -4093,6 +4093,10 @@ LRESULT WINAPI NtUserDispatchMessage( const MSG *msg )
+             case SYSTEM_TIMER_TRACK_MOUSE:
+                 update_mouse_tracking_info( msg->hwnd );
+                 return 0;
++
++            case SYSTEM_TIMER_CLIENT_SURFACE:
++                represent_client_surfaces( msg->hwnd );
++                return 0;
+         }
+     }
+ 
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 67cbe23..4d18b0a 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -34,6 +34,7 @@
+ 
+ enum system_timer_id
+ {
++    SYSTEM_TIMER_CLIENT_SURFACE = 0xfff9,
+     SYSTEM_TIMER_TRACK_MOUSE = 0xfffa,
+     SYSTEM_TIMER_CARET = 0xffff,
+ };
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 324cdbb..4a57523 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -272,6 +272,7 @@ extern BOOL is_virtual_desktop(void);
+ extern BOOL is_service_process(void);
+ 
+ /* window.c */
++extern void represent_client_surfaces( HWND hwnd );
+ struct tagWND;
+ extern BOOL client_to_screen( HWND hwnd, POINT *pt );
+ extern void destroy_thread_windows(void);
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index e9e4fc6..171b9f9 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -426,6 +426,54 @@ void client_surface_release( struct client_surface *surface )
+     pthread_mutex_unlock( &surfaces_lock );
+ }
+ 
++/* An offscreen client surface is copied to its window right after the host present call, but that
++ * call returns before the GPU and the display server have finished with the frame. The copy then
++ * takes the previous frame, or black if it is the first one, and it stays on screen until the
++ * application presents again. Copy the surface again a few times once the application is idle. */
++static const UINT represent_delays[] = {30, 120, 400};
++
++static void schedule_represent_locked( struct client_surface *surface )
++{
++    surface->present_time = NtGetTickCount();
++    surface->represent_step = 0;
++    if (surface->represent_timer) return;
++    /* on failure the window belongs to another process, don't try again on each present */
++    NtUserSetSystemTimer( surface->hwnd, SYSTEM_TIMER_CLIENT_SURFACE, represent_delays[0] );
++    surface->represent_timer = TRUE;
++}
++
++/* SYSTEM_TIMER_CLIENT_SURFACE handler, in the thread of the window */
++void represent_client_surfaces( HWND hwnd )
++{
++    struct client_surface *surface;
++    DWORD now = NtGetTickCount();
++    BOOL pending = FALSE;
++    HDC hdc;
++
++    pthread_mutex_lock( &surfaces_lock );
++    LIST_FOR_EACH_ENTRY( surface, &client_surfaces, struct client_surface, entry )
++    {
++        if (surface->hwnd != hwnd || surface->represent_step >= ARRAY_SIZE(represent_delays)) continue;
++        if (now - surface->present_time >= represent_delays[surface->represent_step])
++        {
++            surface->represent_step++;
++            if (surface->offscreen && (hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_USESTYLE )))
++            {
++                surface->funcs->present( surface, hdc );
++                NtUserReleaseDC( hwnd, hdc );
++            }
++        }
++        if (surface->represent_step < ARRAY_SIZE(represent_delays)) pending = TRUE;
++    }
++    if (!pending)
++    {
++        NtUserKillSystemTimer( hwnd, SYSTEM_TIMER_CLIENT_SURFACE );
++        LIST_FOR_EACH_ENTRY( surface, &client_surfaces, struct client_surface, entry )
++            if (surface->hwnd == hwnd) surface->represent_timer = FALSE;
++    }
++    pthread_mutex_unlock( &surfaces_lock );
++}
++
+ void client_surface_present( struct client_surface *surface )
+ {
+     HDC hdc = 0;
+@@ -436,7 +484,11 @@ void client_surface_present( struct client_surface *surface )
+     {
+         if (surface->offscreen) hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_USESTYLE );
+         surface->funcs->present( surface, hdc );
+-        if (hdc) NtUserReleaseDC( hwnd, hdc );
++        if (hdc)
++        {
++            NtUserReleaseDC( hwnd, hdc );
++            schedule_represent_locked( surface );
++        }
+     }
+     pthread_mutex_unlock( &surfaces_lock );
+ }
+@@ -471,6 +523,7 @@ void add_window_client_surface( HWND hwnd, struct client_surface *surface )
+ 
+     surface->hwnd = hwnd;
+     surface->cached = FALSE;
++    surface->represent_timer = FALSE;
+     list_add_tail( &client_surfaces, &surface->entry );
+     surface->funcs->update( surface );
+ 
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+index 65db097..a4f6921 100644
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -271,6 +271,9 @@ struct client_surface
+     BOOL                               cached;         /* surface is owned by the unused cache */
+     int                                format;         /* pixel format of the surface */
+     BOOL                               raw;            /* surface uses raw physical coordinates */
++    DWORD                              present_time;   /* tick count of the last application present */
++    UINT                               represent_step; /* how many times it was copied again since */
++    BOOL                               represent_timer; /* window timer is set to copy it again */
+ };
+ 
+ W32KAPI void *client_surface_create( UINT size, const struct client_surface_funcs *funcs, HWND hwnd );

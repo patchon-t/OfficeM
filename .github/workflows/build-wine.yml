@@ -34,8 +34,8 @@ jobs:
             patches: ""
           - package: oow-anim       # เฉพาะแอนิเมชัน เหมือน runner รอบ 51714482073
             patches: "0001"
-          - package: oow-fix        # แก้แครช App-V, Excel หาไฟล์ไม่เจอ, Word ปิดเองและหน้าต่างลูกหาย ไม่มีแอนิเมชัน
-            patches: "0002 0003 0004 0005 0006 0007"
+          - package: oow-fix        # แก้แครช App-V, Excel หาไฟล์ไม่เจอ, Word ปิดเอง, หน้าต่างลูกหายหรือดำ ไม่มีแอนิเมชัน
+            patches: "0002 0003 0004 0005 0006 0007 0008"
     runs-on: ubuntu-latest
     container: debian:sid
     timeout-minutes: 300
@@ -64,7 +64,8 @@ jobs:
             libvulkan-dev libwayland-dev libxkbcommon-dev libxkbregistry-dev libsdl2-dev \
             libudev-dev libusb-1.0-0-dev libdbus-1-dev libkrb5-dev libpcsclite-dev \
             libfontconfig-dev libfreetype-dev libgcrypt20-dev libcups2-dev \
-            xvfb xauth dbus dbus-daemon xfwm4 xfconf x11-utils libgl1-mesa-dri fonts-dejavu-core
+            xvfb xauth dbus dbus-daemon xfwm4 xfconf x11-utils libgl1-mesa-dri fonts-dejavu-core \
+            mesa-vulkan-drivers libxcb-shm0-dev libxcb-present-dev
 
       - uses: actions/checkout@v6
         with:

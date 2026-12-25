@@ -5,7 +5,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
-patches=" ${2-0001 0002 0003 0004 0005 0006 0007} "
+patches=" ${2-0001 0002 0003 0004 0005 0006 0007 0008} "
 wine=$root/dist-merged/bin/wine
 tmp=$(mktemp -d)
 failures=0
@@ -67,6 +67,17 @@ check "async registry notification" '^notify ok' "0006" "$wine" "$tmp/notify.exe
 
 build -o "$tmp/msi.exe" "$here/msi-component-check.c" -lmsi -ladvapi32
 check "msi component with empty product" '^msi component ok' "0007" "$wine" "$tmp/msi.exe"
+
+if [ -d /usr/include/vulkan ] && compgen -G '/usr/share/vulkan/icd.d/lvp_icd*.json' > /dev/null; then
+  mkdir -p "$tmp/inc" && cp -r /usr/include/vulkan /usr/include/vk_video "$tmp/inc/"
+  build -w -I"$tmp/inc" -o "$tmp/late.exe" "$here/late-present-check.c" -luser32 -lgdi32
+  gcc -shared -fPIC -w -o "$tmp/late.so" "$here/late-present.c" -ldl -lpthread || exit 1
+  check "present without delay" '^late present ok' "" "$wine" "$tmp/late.exe" 3
+  check "present that arrives late" '^late present ok' "0008" \
+    env LD_PRELOAD="$tmp/late.so" SLOW_MS=20 "$wine" "$tmp/late.exe" 3
+else
+  echo "SKIP present checks: ไม่มี lavapipe หรือ Vulkan headers"
+fi
 
 build -municode -o "$tmp/ui.exe" "$here/window-ui-check.c" -luser32 -lgdi32
 for round in 1 2 3 4 5; do
