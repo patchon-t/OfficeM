@@ -35,6 +35,9 @@ cpak run github.com/bottlesdevs/bottles bottles-cli reg add -b "<bottle>" -k 'HK
 
 ## พิมพ์หน่วงหรือแป้นไทยผิด (X11/XWayland)
 
+ถ้าสลับภาษาด้วย fcitx5 หรือ ibus การตั้ง `UseXIM=N` (ซึ่ง `bottles-setup.sh` ตั้งให้) ตัด Office ออกจากตัวสลับภาษา
+ผู้ใช้รายงานว่าปุ่ม ` สลับเป็นไทยไม่ได้ใน Excel คาดว่ามาจากค่านี้ ให้ลอง `UseXIM=Y` **ยังไม่ยืนยัน**
+
 แหล่งเดียวกัน ปิด XIM เพื่อไม่ให้ทุกปุ่มวิ่งผ่าน ibus/fcitx
 แป้นไทยเป็น layout ของ XKB ไม่ต้องใช้ input method จึงน่าลอง แต่ยังไม่มีใครรายงานผลกับภาษาไทย
 
@@ -153,4 +156,4 @@ Excel ถามที่อยู่ของ `ExcelCopilot.js` โดยส่�
 แพตช์ให้ Wine หารหัสจาก `C2RManifest.*.xml` แทน เป็นการแก้ที่ปลายเหตุ ยังไม่รู้ว่าทำไมรหัสหาย
 ดู [excel-powerpoint.md](excel-powerpoint.md)
 
-ทดสอบด้วย `tools/msi-component-check.c`: ล้มก่อนแพตช์ ผ่านหลังแพตช์ **ยังไม่ได้ลองกับ Excel**
+ทดสอบด้วย `tools/msi-component-check.c`: ล้มก่อนแพตช์ ผ่านหลังแพตช์ กับ Excel จริงเปิดได้ 1 รอบ
