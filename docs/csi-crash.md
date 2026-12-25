@@ -7,6 +7,7 @@
 - แครชเพราะ null pointer ที่ `csi.dll` (`EntryPoint+0x275ed4`) เรียกจาก `wwlib`
 - เกิดตอนเปิดเอกสารจาก OneDrive และอีกครั้งราว 25 วินาทีหลังเปิด Word
 - Excel โหลด `csi.dll` ได้โดยไม่แครช
+- รอบ 25 ธ.ค. กับ runner ใหม่ Word ปิดเองโดยไม่ได้โหลด `csi.dll` เป็นคนละปัญหา ดู [word-crash.md](word-crash.md)
 - `csi.dll` เป็นไฟล์ของ Microsoft เราไม่แก้ไฟล์นี้ ต้องหาว่า Wine ตอบ API ตัวไหนผิด
 
 ## สิ่งที่ตรวจในซอร์สแล้ว
@@ -20,30 +21,40 @@
 
 ## เก็บข้อมูล
 
-ลอง runner ใหม่ก่อน ถ้ายังแครช:
+ใช้ [`tools/word-log.sh`](../tools/word-log.sh) ซึ่งรัน Word ใน sandbox เดียวกับ launcher (`tools/openWithOffice`)
+ด้วย environment ของ Bottles และเปลี่ยนเฉพาะ `WINEDEBUG`
 
-1. จำกัด log ให้เหลือเฉพาะการเรียกจาก `csi.dll` (ไม่งั้น log ใหญ่และ Word ช้ามาก)
+การตั้ง `WINEDEBUG` ก่อนเรียก launcher **ไม่ได้ผล** Bottles 67.12 ตัดตัวแปรที่ไม่อยู่ในรายการของ bottle ทิ้ง
+(`Limit_System_Environment: true`) แล้วใส่ `fixme-all` เอง
+
+1. ลองแบบทั่วไปก่อน ใช้หาว่าแครชอยู่ใน DLL ไหน:
+
+```bash
+tools/word-log.sh
+```
+
+2. ถ้าแครชใน `csi.dll` จึงเก็บการเรียก API จำกัดให้เหลือเฉพาะ `csi.dll` (ไม่งั้น log ใหญ่และ Word ช้ามาก):
 
 ```bash
 flatpak run --command=bottles-cli com.usebottles.bottles reg add -b office -k 'HKEY_CURRENT_USER\Software\Wine\Debug' -v RelayFromInclude -d csi.dll -t REG_SZ
 ```
 
-2. เปิด Word ด้วย launcher เดิม โดยตั้ง `WINEDEBUG=+timestamp,+pid,+tid,+seh,+loaddll,+relay`
-   และเก็บ stderr ลงไฟล์นอก repo เช่น `~/word-csi.log`
-3. ทำให้แครช แล้วสรุป log:
-
 ```bash
-python3 tools/crash-summary.py ~/word-csi.log > ~/word-csi-summary.txt
+tools/word-log.sh --csi
 ```
 
-4. เอาค่าออกเมื่อเสร็จ:
+3. เอาค่าออกเมื่อเสร็จ:
 
 ```bash
 flatpak run --command=bottles-cli com.usebottles.bottles reg del -b office -k 'HKEY_CURRENT_USER\Software\Wine\Debug' -v RelayFromInclude
 ```
 
-สรุปจะบอก API ล่าสุดที่คืน 0 หรือ error ก่อนแครช และตัดข้อความ พาธ และ URL ออก
-**อย่าส่งหรือ commit log ต้นฉบับ** เพราะอาจมีอีเมล ชื่อไฟล์ และ token อ่านไฟล์สรุปก่อนส่งด้วย
+ปิด Word และ Bottles ก่อนรันคำสั่ง `reg` ทุกครั้ง
+
+log และไฟล์สรุปอยู่ใน `~/office-logs` สรุปบอก exception ตามเวลา ผลของ winedbg ช่วงที่เงียบ และ API ล่าสุดที่คืน 0 หรือ error
+โดยตัดข้อความ พาธ และ URL ออก **อย่าส่งหรือ commit log ต้นฉบับ** เพราะอาจมีอีเมล ชื่อไฟล์ และ token อ่านไฟล์สรุปก่อนส่งด้วย
+
+ถ้า Word ค้าง ให้รัน `tools/word-log.sh --hang` จาก Terminal อีกอันก่อนกดปิดหน้าต่าง
 
 relay เห็นเฉพาะการเรียกฟังก์ชันของ Wine ผ่าน DLL ไม่เห็นการเรียกผ่าน COM หรือ DLL อื่นของ Office
 ถ้าไม่มีอะไรน่าสงสัย ขั้นต่อไปคือเพิ่ม `+combase,+ole,+winhttp` และดูรายการ API ที่หายไปด้วย

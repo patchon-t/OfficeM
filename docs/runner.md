@@ -2,7 +2,15 @@
 
 runner นี้คือ Wine จาก [office-bringup](https://github.com/mouthmantra/office-bringup) (LGPL-2.1)
 ที่ commit `e47c5428` บวกแพตช์ใน [`patches/`](../patches) สร้างด้วย
-[build-wine.yml](../.github/workflows/build-wine.yml) **ยังไม่เคยทดสอบกับ Office จริงในโปรเจกต์นี้**
+[build-wine.yml](../.github/workflows/build-wine.yml) แต่ละรอบสร้างสามตัว:
+
+| artifact และชื่อ runner | แพตช์ของเรา | ใช้เมื่อ |
+|---|---|---|
+| `oow-fix` | 0002-0005 | **ลองตัวนี้ก่อน** แก้ Word ปิดเองและหน้าต่างลูกหาย |
+| `oow-bringup` | ไม่มี | เทียบว่าปัญหามาจากแพตช์ของเราหรือไม่ |
+| `oow-anim` | 0001 | เทียบ เหมือน `office-on-wine` รอบ 51714482073 ซึ่ง **Word ปิดเองและค้าง** |
+
+**ทั้งสามตัวยังไม่เคยทดสอบกับ Office จริง**
 
 office-bringup รายงานว่า Word ใช้ได้กับ Wine ของเขา PowerPoint เคยจอดำ และ Excel ยังไม่ได้ทดสอบ
 
@@ -10,20 +18,20 @@ office-bringup รายงานว่า Word ใช้ได้กับ Wine
 
 ## 1. เตรียม
 
-ดาวน์โหลด artifact `office-on-wine` จาก[รอบที่เทสต์ผ่าน](https://github.com/patchon-t/OfficeM/actions/runs/51714482073) หรือรอบใหม่กว่าในหน้า Actions
+ดาวน์โหลด artifact `oow-fix` จากรอบล่าสุดของ build-wine ในหน้า [Actions](https://github.com/patchon-t/OfficeM/actions/workflows/build-wine.yml)
 ที่ผ่านทุกขั้น (ต้องล็อกอิน GitHub, artifact หมดอายุใน 90 วัน) แล้วแตกไฟล์ zip ใช้ที่ว่างรวมราว 2.5 GB
-ให้วางบนไดรฟ์ Linux จากนั้นตรวจและแตก `tar.zst`:
+ให้วางบนไดรฟ์ Linux จากนั้นตรวจและแตก `tar.zst` (ตัวอื่นเปลี่ยน `oow-fix` เป็นชื่อนั้นทุกคำสั่ง):
 
 ```bash
-sha256sum -c office-on-wine.tar.zst.sha256
+sha256sum -c oow-fix.tar.zst.sha256
 ```
 
 ```bash
-tar --zstd -xf office-on-wine.tar.zst
+tar --zstd -xf oow-fix.tar.zst
 ```
 
 ```bash
-cd office-on-wine
+cd oow-fix
 ```
 
 สคริปต์ต้องใช้โมดูล yaml ของ Python คำสั่งนี้ต้องไม่ขึ้น error:
@@ -47,11 +55,11 @@ sed -e '/DisableAnimations/d' -e '/UserPreferencesMask/d' tools/bottles-setup.sh
 ปิด Office และ Bottles ให้หมดก่อน แล้วดูว่าจะเปลี่ยนอะไร คำสั่งนี้ไม่แก้ไฟล์:
 
 ```bash
-RUNNER=office-on-wine BOTTLE=office bash tools/bottles-setup-anim.sh --check
+RUNNER=oow-fix BOTTLE=office bash tools/bottles-setup-anim.sh --check
 ```
 
 ```bash
-RUNNER=office-on-wine BOTTLE=office bash tools/bottles-setup-anim.sh --apply
+RUNNER=oow-fix BOTTLE=office bash tools/bottles-setup-anim.sh --apply
 ```
 
 สคริปต์สำรอง `bottle.yml` และ registry ไว้ใน `backups/bottle-office-<เวลา>/` **อย่าลบโฟลเดอร์นี้**
@@ -70,6 +78,9 @@ cp -a backups/bottle-office-<เวลา>/. ~/.var/app/com.usebottles.bottles/d
 
 3. เปิด Bottles แล้วตรวจว่า runner กลับเป็น `soda-11.0-39-experimental`
 
+ชุดสำรองเก็บสถานะก่อนติดตั้งแต่ละครั้ง ถ้าจะกลับไป Soda ให้ใช้ชุด **แรก** ที่ทำก่อนลอง `office-on-wine`
+ชุดที่ทำตอนเปลี่ยนจาก `office-on-wine` เป็น `oow-fix` จะพากลับไปที่ `office-on-wine`
+
 runner ใหม่และไฟล์ ICU ยังอยู่ในเครื่อง แต่ไม่ถูกเลือกใช้เป็น runner แล้ว
 การคืน registry ทำให้ค่าที่ Office เปลี่ยนหลังติดตั้ง runner หายไป และอาจต้องล็อกอินใหม่
 ไฟล์ระบบของ Wine ใน `drive_c/windows` ไม่ได้อยู่ในชุดสำรองนี้ Wine จะปรับให้ตรงกับ runner เมื่อเปิด bottle
@@ -83,4 +94,4 @@ runner ใหม่และไฟล์ ICU ยังอยู่ในเค�
 
 ## สร้างเอง
 
-ดูขั้นตอนใน `build-wine.yml` หลัง build เสร็จ ทดสอบด้วย `tools/test-runner.sh <โฟลเดอร์ office-bringup>`
+ดูขั้นตอนใน `build-wine.yml` หลัง build เสร็จ ทดสอบด้วย `tools/test-runner.sh <โฟลเดอร์ office-bringup> "<เลขแพตช์ที่ใส่>"`

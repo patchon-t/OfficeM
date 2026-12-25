@@ -60,8 +60,21 @@
 
 ## Runner ที่สร้างเอง
 
-runner จาก [build-wine.yml](../.github/workflows/build-wine.yml) **ยังไม่ทดสอบกับ Office**
-ตารางข้างบนเป็นผลของ Soda ทั้งหมด
+ตารางข้างบนเป็นผลของ Soda ทั้งหมด ส่วนนี้คือ runner จาก [build-wine.yml](../.github/workflows/build-wine.yml)
+
+### Word กับ `office-on-wine` รอบ 51714482073 (25 ธ.ค. 2026)
+
+`_all=0`, `DisableAnimations=0`, `LogPixels=120`, `UseXIM=N`
+
+| รอบ | วิธีเปิด | ผล |
+|---|---|---|
+| 1, 2 | launcher | **ใช้ไม่ได้** ปิดเองหลัง 9 และ 8 วินาที มี `0xe0000002` และ `Usage: winedbg` |
+| 3 | launcher | **ใช้ไม่ได้** ปิดเองหลัง 23 วินาที ไม่ได้เก็บ log |
+| 4 | เรียก WINWORD.EXE ตรง | เปิดใน Safe Mode เกิน 5 นาทีแล้วค้าง |
+
+ดู [word-crash.md](word-crash.md) runner `oow-fix`, `oow-bringup` และ `oow-anim` **ยังไม่ทดสอบกับ Office**
+
+### Xvfb
 
 ทดสอบบน Xvfb เท่านั้น ผลจาก [GitHub Actions รอบ 51714482073](https://github.com/patchon-t/OfficeM/actions/runs/51714482073) (`debian:sid`, 25 ธ.ค. 2026):
 

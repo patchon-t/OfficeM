@@ -69,6 +69,7 @@
 - การพิมพ์ออกเครื่องพิมพ์ และพฤติกรรมบน KDE Wayland
 - สถานะไลเซนส์ (Personal) หลังล็อกอิน
 - สาเหตุที่ Word แครชใน `csi.dll` (`docs/csi-crash.md`)
+- ทำไม hook ของ App-V มีตัวชี้เป็น NULL และ Word ค้างรออะไร (`docs/word-crash.md`)
 
 ## แบ่งงาน
 

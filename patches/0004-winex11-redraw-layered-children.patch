@@ -1,0 +1,141 @@
+winex11: Redraw layered children after painting their host window.
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+LGPL-2.1-or-later เหมือน Wine
+
+office-bringup วางหน้าต่างลูกแบบ layered ไว้ใน X window ของหน้าต่างหลัก ลูกมี alpha X server จึงยอมให้
+หน้าต่างหลักวาดทับ และจะผสมภาพลูกใหม่เมื่อลูกเองถูกวาดเท่านั้น ลูกจึงหายไปทุกครั้งที่หน้าต่างหลักวาดซ้ำ
+แพตช์นี้คัดลอกส่วนของลูกที่ถูกทับลงบนตัวเอง เพื่อให้ X server ผสมภาพใหม่
+
+ทดสอบด้วย tools/window-ui-check.c
+
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 580a0a0..9afc8b5 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1874,6 +1874,11 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+                    dirty->top, rect.left + dirty->left, rect.top + dirty->top,
+                    dirty->right - dirty->left, dirty->bottom - dirty->top );
+ 
++    OffsetRect( &rect, dirty->left, dirty->top );
++    rect.right = rect.left + dirty->right - dirty->left;
++    rect.bottom = rect.top + dirty->bottom - dirty->top;
++    redraw_layered_children( surface->window, &rect );
++
+     if (reveal) reveal_window_after_surface_flush( surface->window );
+     XFlush( gdi_display );
+ 
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 12cd22c..9c14166 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -827,11 +827,17 @@ struct flush_state
+     Pixmap shape;         /* layered child: surface shape before clipping */
+     POINT  shape_offset;
+     RECT   clip;          /* layered child: the part inside its ancestors, in window coordinates */
++    Window window;        /* layered child: its X window, */
++    Window host;          /* the X window it lives in, */
++    POINT  pos;           /* and its position there */
++    GC     gc;
++    struct list entry;    /* layered child: entry in layered_child_states */
+     BOOL   reveal;        /* Office popup: raise it once its surface has content */
+ };
+ 
+ static pthread_mutex_t flush_state_mutex = PTHREAD_MUTEX_INITIALIZER;
+ static XContext flush_state_context;
++static struct list layered_child_states = LIST_INIT( layered_child_states );
+ 
+ /* flush_state_mutex must be held */
+ static struct flush_state *get_flush_state( Window window, BOOL create )
+@@ -855,6 +861,8 @@ static void forget_flush_state( Window window )
+     {
+         XDeleteContext( gdi_display, window, flush_state_context );
+         if (state->shape) XFreePixmap( gdi_display, state->shape );
++        if (state->gc) XFreeGC( gdi_display, state->gc );
++        if (state->host) list_remove( &state->entry );
+         free( state );
+     }
+     pthread_mutex_unlock( &flush_state_mutex );
+@@ -889,6 +897,46 @@ static void set_layered_child_clip( Window window, const RECT *clip )
+     pthread_mutex_unlock( &flush_state_mutex );
+ }
+ 
++/* remember where a layered child's X window is inside its host */
++static void set_layered_child_position( Window window, Window host, int x, int y )
++{
++    struct flush_state *state;
++
++    pthread_mutex_lock( &flush_state_mutex );
++    if (host && (state = get_flush_state( window, TRUE )))
++    {
++        if (!state->host) list_add_tail( &layered_child_states, &state->entry );
++        state->window = window;
++        state->host = host;
++        state->pos.x = x;
++        state->pos.y = y;
++    }
++    pthread_mutex_unlock( &flush_state_mutex );
++}
++
++/* Called from the surface flush, after painting a rectangle of a window. A layered child has an
++ * alpha channel, so the X server doesn't keep its host from painting over it, and only blends it
++ * again when the child itself is damaged. Copy that part of the child onto itself to damage it. */
++void redraw_layered_children( Window host, const RECT *painted )
++{
++    XGCValues values = {.graphics_exposures = False};
++    struct flush_state *state;
++    RECT rect;
++
++    pthread_mutex_lock( &flush_state_mutex );
++    LIST_FOR_EACH_ENTRY( state, &layered_child_states, struct flush_state, entry )
++    {
++        if (state->host != host) continue;
++        rect = *painted;
++        OffsetRect( &rect, -state->pos.x, -state->pos.y );
++        if (!intersect_rect( &rect, &rect, &state->clip )) continue;
++        if (!state->gc) state->gc = XCreateGC( gdi_display, state->window, GCGraphicsExposures, &values );
++        XCopyArea( gdi_display, state->window, state->window, state->gc, rect.left, rect.top,
++                   rect.right - rect.left, rect.bottom - rect.top, rect.left, rect.top );
++    }
++    pthread_mutex_unlock( &flush_state_mutex );
++}
++
+ static void sync_layered_child_shape( struct x11drv_win_data *data )
+ {
+     HWND parent = NtUserGetAncestor( data->hwnd, GA_PARENT );
+@@ -1923,6 +1971,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+         changes.x = pt.x;
+         changes.y = pt.y;
+         mask |= CWX | CWY;
++        set_layered_child_position( data->whole_window, data->layered_host, pt.x, pt.y );
+     }
+     else
+     {
+@@ -3225,6 +3274,7 @@ static void create_whole_window( struct x11drv_win_data *data )
+     {
+         RECT clip = {0, 0, cx, cy};
+         set_layered_child_clip( data->whole_window, &clip );
++        set_layered_child_position( data->whole_window, data->layered_host, pos.x, pos.y );
+     }
+ 
+     /* the window state keeps screen coordinates, see X11DRV_ConfigureNotify */
+@@ -3992,6 +4042,7 @@ void X11DRV_SetParent( HWND hwnd, HWND parent, HWND old_parent )
+                 XReparentWindow( data->display, data->whole_window, host, pos.x, pos.y );
+                 XSync( data->display, False );
+                 if (X11DRV_check_error()) data->layered_host = old_host;
++                else set_layered_child_position( data->whole_window, host, pos.x, pos.y );
+             }
+             else data->layered_host = old_host;
+         }
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index ef73cb3..248a9a3 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -733,6 +733,7 @@ extern Window get_dummy_parent(void);
+ 
+ extern void set_surface_window_rects( struct window_surface *window_surface, const struct window_rects *rects );
+ extern void set_window_surface_shape( Window window, Pixmap shape, int x, int y );
++extern void redraw_layered_children( Window host, const RECT *painted );
+ extern BOOL prepare_window_surface_flush( Window window, XImage *image, const RECT *dirty );
+ extern void reveal_window_after_surface_flush( Window window );
+ extern BOOL window_reveal_pending( Window window );

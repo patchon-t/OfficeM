@@ -1,0 +1,48 @@
+winedbg: Don't kill the debuggee when the command file can't be created.
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+LGPL-2.1-or-later เหมือน Wine
+
+winedbg --auto พิมพ์ backtrace แล้วปล่อยให้โปรแกรมทำงานต่อได้ แต่ถ้าสร้างไฟล์คำสั่งชั่วคราวไม่ได้
+มันพิมพ์ "Usage: winedbg ..." แล้วจบทั้งที่ยัง attach อยู่ ซึ่งทำให้โปรแกรมที่ตรวจถูกปิดไปด้วย
+แพตช์นี้ข้ามรายการโมดูลและเธรด แต่ยังพิมพ์ backtrace และ detach ตามปกติ
+
+ทดสอบด้วย tools/debugger-env-check.c survive
+
+diff --git a/programs/winedbg/tgt_active.c b/programs/winedbg/tgt_active.c
+index a8be58d..6df532e 100644
+--- a/programs/winedbg/tgt_active.c
++++ b/programs/winedbg/tgt_active.c
+@@ -972,7 +972,10 @@ enum dbg_start dbg_active_auto(int argc, char* argv[])
+                                          "info system",
+                                          "detach",
+                                          NULL);
+-    if (input == INVALID_HANDLE_VALUE) return start_error_parse;
++    /* Without the command file only the backtrace is printed. Don't give up here: exiting while
++     * attached would kill the debuggee, even if its exception could be continued. */
++    if (input == INVALID_HANDLE_VALUE)
++        dbg_printf("Couldn't create the command file (%lu)\n", GetLastError());
+ 
+     /* debuggee can terminate before we get the first exception.
+      * so wait either until first exception, or process detach, or timeout
+@@ -985,7 +988,10 @@ enum dbg_start dbg_active_auto(int argc, char* argv[])
+     }
+ 
+     dbg_interactiveP = TRUE;
+-    parser_handle(NULL, input);
++    if (input != INVALID_HANDLE_VALUE)
++        parser_handle(NULL, input);
++    else if (dbg_curr_process)
++        dbg_curr_process->process_io->close_process(dbg_curr_process, FALSE);
+ 
+     if (!first_exception)
+     {
+@@ -1004,7 +1010,7 @@ enum dbg_start dbg_active_auto(int argc, char* argv[])
+         CloseHandle( event );
+     }
+ 
+-    CloseHandle( input );
++    if (input != INVALID_HANDLE_VALUE) CloseHandle( input );
+     return start_ok;
+ }
+ 

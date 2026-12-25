@@ -14,6 +14,7 @@ Bottles 67.12 Flatpak, `soda-11.0-39-experimental`, DXVK 3.1.1, Office 16.0.2032
 | Word ค้างหลังติดตั้ง | หายหลังตั้ง `EnableWinCompBackEnd\_all=0` พร้อมปิดแอนิเมชัน ภายหลังเปิดแอนิเมชันกลับ |
 | Word ค้างเมื่อเปิดคู่ Excel | `flatpak run` แต่ละครั้งแยก PID namespace แต่ใช้ wineserver เดียวกัน ให้ทุกแอปอยู่ใน sandbox เดียว ลอง 1 รอบไม่ค้าง |
 | Word แครชใน `csi.dll` | **ยังไม่แก้** ดู [csi-crash.md](csi-crash.md) |
+| Word ปิดเองใน 8-23 วินาที หรือค้าง กับ runner `office-on-wine` | แก้บางส่วนในแพตช์ 0002 และ 0003 **ยังไม่ได้ลองกับ Word** ดู [word-crash.md](word-crash.md) |
 | จุดดำหลังสลับหน้าต่าง และ Overview ไม่มีภาพ | **ยังไม่ได้ลองวิธีแก้** คาดว่าแพตช์ `winex11-office-layered-children` ของ office-bringup ช่วยได้ ดู [runner.md](runner.md) |
 | หน้าต่างขาวทั้งบาน | เกิดจาก `DisableHardwareAcceleration=1` เพราะ Office ขอ WARP ซึ่ง DXVK ไม่รองรับ **อย่าตั้งค่านี้** |
 | ตัวหนังสือไม่ชัด | คาดว่า Segoe UI ที่คัดลอกเข้าไปแทน Selawik เอาออกแล้ว รอยืนยัน |
@@ -115,3 +116,25 @@ override ที่บันทึกไว้ขาดสิทธิ์ `secret
 - มีผลเฉพาะเมื่อ Office วาดผ่าน Windows.UI.Composition ซึ่งตอนนี้ปิดด้วย `_all=0`
 - Scale, Size, CenterPoint และ IsVisible ยังกระโดดไปค่าสุดท้าย
 - ทุกเฟรมวาดทั้งหน้าต่างและคัดลอกผ่าน CPU จึงอาจกระตุกบนหน้าต่างใหญ่
+
+### 0002-kernelbase-debugger-environment และ 0003-winedbg-keep-debuggee-alive
+
+Office ยก exception `0xe0000002` บนเธรดหลัก ซึ่ง Word รอดได้ถ้า winedbg ทำงานจบ
+0002 แก้ environment ที่เพี้ยนก่อนเปิด winedbg ส่วน 0003 ทำให้ winedbg ไม่พาโปรแกรมตายเมื่อสร้างไฟล์ชั่วคราวไม่ได้
+รายละเอียดและหลักฐานอยู่ใน [word-crash.md](word-crash.md)
+
+ทดสอบด้วย `tools/debugger-env-check.c` ในคอนเทนเนอร์:
+
+| | ไม่มีแพตช์ | 0002 | 0003 | ทั้งสอง |
+|---|---|---|---|---|
+| ตัวแปรที่ส่งให้ debugger | เพี้ยน 1 ตัว | ครบ | เพี้ยน 1 ตัว | ครบ |
+| `TMP` ใช้ไม่ได้ตั้งแต่แรก | โปรแกรมตาย | โปรแกรมตาย | รอด | รอด |
+| ลอง environment 28 ขนาด | ตาย 8 | ตาย 0 | ตาย 0 | ตาย 0 |
+
+### 0004-winex11-redraw-layered-children และ 0005-winex11-layered-child-position
+
+office-bringup วางหน้าต่างลูกแบบ layered (ริบบอนและเนื้อเอกสารของ Office) ไว้ใน X window ของหน้าต่างหลัก
+0004 แก้ลูกหายเมื่อหน้าต่างหลักวาดซ้ำ 0005 แก้ลูกอยู่ผิดที่หลังขยายหรือคืนขนาด
+
+ทดสอบด้วย `tools/window-ui-check.c` กับ xfwm4 บน Xvfb: ไม่มีแพตช์ล้ม 7-8 จาก 22 ข้อทุกรอบ,
+มี 0004 ล้มบางรอบ (4 จาก 24), มีทั้งสองผ่าน 24 จาก 24 รอบ **ยังไม่ได้ลองกับ Word หรือ KDE Wayland**

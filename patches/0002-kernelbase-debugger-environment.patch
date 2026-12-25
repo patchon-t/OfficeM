@@ -1,0 +1,25 @@
+kernelbase: Fix the size of the environment move in start_debugger().
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+LGPL-2.1-or-later เหมือน Wine
+
+ก่อนเปิด winedbg โค้ดนี้ล้างค่า WINEDEBUG แล้วเลื่อนตัวแปรที่เหลือมาแทน แต่ส่งจำนวนตัวอักษรให้ memmove
+แทนจำนวนไบต์ จึงเลื่อนแค่ครึ่งเดียวและตัวแปรหนึ่งตัวตรงกลางเพี้ยน ตัวไหนขึ้นกับขนาดของ environment
+ถ้าโดน TMP, winedbg สร้างไฟล์ชั่วคราวไม่ได้ ดูแพตช์ 0003 ต่อ
+บั๊กนี้มีใน Wine ต้นทางและใน Soda 11.0-39 ด้วย
+
+ทดสอบด้วย tools/debugger-env-check.c env
+
+diff --git a/dlls/kernelbase/debug.c b/dlls/kernelbase/debug.c
+index 6615507..bc9834f 100644
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -638,7 +638,7 @@ static BOOL start_debugger( EXCEPTION_POINTERS *epointers, HANDLE event )
+                 WCHAR *next = p + lstrlenW(p);
+                 WCHAR *end = next + 1;
+                 while (*end) end += lstrlenW(end) + 1;
+-                memmove( p + 10, next, end + 1 - next );
++                memmove( p + 10, next, (end + 1 - next) * sizeof(WCHAR) );
+                 break;
+             }
+         }

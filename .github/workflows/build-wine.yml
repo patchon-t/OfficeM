@@ -1,11 +1,11 @@
 # สร้าง runner จาก office-bringup (https://github.com/mouthmantra/office-bringup, LGPL-2.1)
-# แล้วใส่แพตช์ของเราใน patches/ ทับ ขั้นตอนติดตั้งอยู่ใน docs/runner.md
+# แล้วใส่แพตช์ของเราใน patches/ ทับ สร้างสามตัวเพื่อเทียบกันบนเครื่องจริง ขั้นตอนติดตั้งอยู่ใน docs/runner.md
 name: build-wine
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, claude/build-wine]
+    branches: [main, 'claude/**']
     paths:
       - .github/workflows/build-wine.yml
       - patches/**
@@ -22,11 +22,20 @@ env:
   BRINGUP_COMMIT: e47c54281648261aadb2d24f77a3f65676b0698e
   # Bottles 67.12 ใช้ GNOME 50 runtime ซึ่งมี glibc 2.42
   MAX_GLIBC: "2.42"
-  # อย่าใช้ชื่อ RUNNER_NAME เพราะ GitHub ตั้งทับด้วยชื่อเครื่อง
-  PACKAGE: office-on-wine
 
 jobs:
   build:
+    name: ${{ matrix.package }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: oow-bringup    # office-bringup ล้วน
+            patches: ""
+          - package: oow-anim       # เฉพาะแอนิเมชัน เหมือน runner รอบ 51714482073
+            patches: "0001"
+          - package: oow-fix        # แก้ Word ปิดเองและหน้าต่างลูกหาย ไม่มีแอนิเมชัน
+            patches: "0002 0003 0004 0005"
     runs-on: ubuntu-latest
     container: debian:sid
     timeout-minutes: 300
@@ -34,6 +43,9 @@ jobs:
       run:
         shell: bash
     env:
+      # อย่าใช้ชื่อ RUNNER_NAME เพราะ GitHub ตั้งทับด้วยชื่อเครื่อง
+      PACKAGE: ${{ matrix.package }}
+      PATCHES: ${{ matrix.patches }}
       CFLAGS: -O2 -g0
       CROSSCFLAGS: -O2 -g0
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -52,7 +64,7 @@ jobs:
             libvulkan-dev libwayland-dev libxkbcommon-dev libxkbregistry-dev libsdl2-dev \
             libudev-dev libusb-1.0-0-dev libdbus-1-dev libkrb5-dev libpcsclite-dev \
             libfontconfig-dev libfreetype-dev libgcrypt20-dev libcups2-dev \
-            xvfb xauth openbox libgl1-mesa-dri fonts-dejavu-core
+            xvfb xauth dbus dbus-daemon xfwm4 xfconf x11-utils libgl1-mesa-dri fonts-dejavu-core
 
       - uses: actions/checkout@v6
         with:
@@ -67,8 +79,10 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: .ccache
-          key: ccache-${{ env.BRINGUP_COMMIT }}-${{ github.run_id }}
-          restore-keys: ccache-${{ env.BRINGUP_COMMIT }}-
+          key: ccache-${{ env.BRINGUP_COMMIT }}-${{ matrix.package }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.BRINGUP_COMMIT }}-${{ matrix.package }}-
+            ccache-${{ env.BRINGUP_COMMIT }}-
 
       - name: Prepare source
         working-directory: bringup
@@ -76,11 +90,14 @@ jobs:
 
       - name: Apply our patches
         run: |
-          shopt -s nullglob
           git config --global --add safe.directory '*'
-          for p in "$PWD"/ours/patches/*.patch; do
-            echo "== ${p##*/}"
-            git -C bringup/wine-merged apply --verbose "$p"
+          mkdir -p applied
+          for n in $PATCHES; do
+            for p in "$PWD/ours/patches/$n"-*.patch; do
+              echo "== ${p##*/}"
+              git -C bringup/wine-merged apply --verbose "$p"
+              cp "$p" applied/
+            done
           done
 
       - name: Build
@@ -98,18 +115,21 @@ jobs:
       - name: Check glibc requirement
         run: ours/tools/check-glibc.sh bringup/dist-merged "$MAX_GLIBC"
 
+      - name: Test log tools
+        run: python3 ours/tools/test_crash_summary.py
+
       - name: Test on Xvfb
         run: |
           xvfb-run -a -s '-screen 0 1280x800x24' \
-            ours/tools/test-runner.sh bringup
+            ours/tools/test-runner.sh bringup "$PATCHES"
 
       - name: Package
         run: |
           mkdir -p "pack/$PACKAGE"
           mv bringup/{dist-merged,icu68,tools,patches,wine,LICENSE} "pack/$PACKAGE/"
-          cp -r ours/patches "pack/$PACKAGE/patches-office-on-wine"
+          cp -r applied "pack/$PACKAGE/patches-office-on-wine"
           {
-            echo "office-on-wine $GITHUB_SHA"
+            echo "office-on-wine $GITHUB_SHA ($PACKAGE, patches: ${PATCHES:-none})"
             echo "office-bringup $BRINGUP_COMMIT https://github.com/mouthmantra/office-bringup (LGPL-2.1)"
           } > "pack/$PACKAGE/SOURCE"
           tar -C pack -c "$PACKAGE" | zstd -T0 -12 -o "$PACKAGE.tar.zst"
@@ -120,8 +140,8 @@ jobs:
         with:
           name: ${{ env.PACKAGE }}
           path: |
-            office-on-wine.tar.zst
-            office-on-wine.tar.zst.sha256
+            ${{ matrix.package }}.tar.zst
+            ${{ matrix.package }}.tar.zst.sha256
           compression-level: 0
           if-no-files-found: error
 
@@ -129,6 +149,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: build-log
+          name: build-log-${{ matrix.package }}
           path: build.log
           if-no-files-found: ignore

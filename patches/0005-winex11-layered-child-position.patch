@@ -1,0 +1,73 @@
+winex11: Place layered children relative to the wanted host position.
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+LGPL-2.1-or-later เหมือน Wine
+
+ตำแหน่งของหน้าต่างลูกแบบ layered คำนวณจากตำแหน่งปัจจุบันของ X window หลัก แต่ window manager อาจยัง
+ไม่ได้ย้ายหน้าต่างหลักตามที่ขอ เช่นตอนขยายหรือคืนขนาด ลูกจึงไปอยู่ผิดที่เป็นครั้งคราว
+แพตช์นี้คำนวณจากตำแหน่งที่ Win32 ต้องการแทน
+
+ทดสอบด้วย tools/window-ui-check.c หลายรอบ (ก่อนแก้ล้ม 4 จาก 24 รอบ หลังแก้ 0 จาก 24)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 9c14166..983b867 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1859,16 +1859,38 @@ static Window get_layered_child_host( HWND hwnd )
+     return (Window)NtUserGetProp( toplevel, whole_window_prop );
+ }
+ 
++/* The position win32 wants for the host of a layered child. Its X window may not be there yet:
++ * the window manager moves it later, for example when it is maximized or restored. */
++static BOOL get_layered_host_position( struct x11drv_win_data *data, POINT *pos )
++{
++    struct x11drv_win_data *host;
++    BOOL ret;
++
++    /* the win data lock is recursive, and the caller already holds it */
++    if (!(host = get_win_data( NtUserGetAncestor( data->hwnd, GA_ROOT ) ))) return FALSE;
++    if ((ret = host->whole_window == data->layered_host))
++        *pos = virtual_screen_to_root( host->rects.visible.left, host->rects.visible.top );
++    release_win_data( host );
++    return ret;
++}
++
+ /* X position for a rectangle from get_window_screen_rect: root coordinates, or coordinates
+  * in the host for a layered child. Fails if the host no longer exists. */
+ static BOOL get_window_x_position( struct x11drv_win_data *data, const RECT *rect, POINT *pos )
+ {
++    POINT origin;
+     Window child;
+     BOOL ret;
+     int x, y;
+ 
+     *pos = virtual_screen_to_root( rect->left, rect->top );
+     if (!data->layered_host) return TRUE;
++    if (get_layered_host_position( data, &origin ))
++    {
++        pos->x -= origin.x;
++        pos->y -= origin.y;
++        return TRUE;
++    }
+ 
+     X11DRV_expect_error( data->display, host_window_error, NULL );
+     ret = XTranslateCoordinates( data->display, root_window, data->layered_host, pos->x, pos->y, &x, &y, &child );
+@@ -1885,10 +1907,17 @@ static BOOL get_window_x_position( struct x11drv_win_data *data, const RECT *rec
+ /* map a point in the host of a layered child, from a ConfigureNotify event, to root coordinates */
+ POINT layered_child_to_root( struct x11drv_win_data *data, int x, int y )
+ {
+-    POINT pos = {x, y};
++    POINT origin, pos = {x, y};
+     Window child;
+     int root_x, root_y;
+ 
++    if (get_layered_host_position( data, &origin ))
++    {
++        pos.x += origin.x;
++        pos.y += origin.y;
++        return pos;
++    }
++
+     X11DRV_expect_error( data->display, host_window_error, NULL );
+     if (XTranslateCoordinates( data->display, data->layered_host, root_window, x, y, &root_x, &root_y, &child ))
+     {
