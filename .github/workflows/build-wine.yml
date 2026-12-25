@@ -22,7 +22,8 @@ env:
   BRINGUP_COMMIT: e47c54281648261aadb2d24f77a3f65676b0698e
   # Bottles 67.12 ใช้ GNOME 50 runtime ซึ่งมี glibc 2.42
   MAX_GLIBC: "2.42"
-  RUNNER_NAME: office-on-wine
+  # อย่าใช้ชื่อ RUNNER_NAME เพราะ GitHub ตั้งทับด้วยชื่อเครื่อง
+  PACKAGE: office-on-wine
 
 jobs:
   build:
@@ -104,20 +105,20 @@ jobs:
 
       - name: Package
         run: |
-          mkdir -p "pack/$RUNNER_NAME"
-          mv bringup/{dist-merged,icu68,tools,patches,wine,LICENSE} "pack/$RUNNER_NAME/"
-          cp -r ours/patches "pack/$RUNNER_NAME/patches-office-on-wine"
+          mkdir -p "pack/$PACKAGE"
+          mv bringup/{dist-merged,icu68,tools,patches,wine,LICENSE} "pack/$PACKAGE/"
+          cp -r ours/patches "pack/$PACKAGE/patches-office-on-wine"
           {
             echo "office-on-wine $GITHUB_SHA"
             echo "office-bringup $BRINGUP_COMMIT https://github.com/mouthmantra/office-bringup (LGPL-2.1)"
-          } > "pack/$RUNNER_NAME/SOURCE"
-          tar -C pack -c "$RUNNER_NAME" | zstd -T0 -12 -o "$RUNNER_NAME.tar.zst"
-          sha256sum "$RUNNER_NAME.tar.zst" | tee "$RUNNER_NAME.tar.zst.sha256"
-          ls -lh "$RUNNER_NAME.tar.zst"
+          } > "pack/$PACKAGE/SOURCE"
+          tar -C pack -c "$PACKAGE" | zstd -T0 -12 -o "$PACKAGE.tar.zst"
+          sha256sum "$PACKAGE.tar.zst" | tee "$PACKAGE.tar.zst.sha256"
+          ls -lh "$PACKAGE.tar.zst"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.RUNNER_NAME }}
+          name: ${{ env.PACKAGE }}
           path: |
             office-on-wine.tar.zst
             office-on-wine.tar.zst.sha256
