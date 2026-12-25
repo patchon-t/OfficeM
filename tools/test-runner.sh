@@ -5,7 +5,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
-patches=" ${2-0001 0002 0003 0004 0005} "
+patches=" ${2-0001 0002 0003 0004 0005 0006} "
 wine=$root/dist-merged/bin/wine
 tmp=$(mktemp -d)
 failures=0
@@ -61,6 +61,9 @@ check "composition animations" '^all checks passed' "0001" "$wine" "$tmp/animati
 build -municode -o "$tmp/debugger.exe" "$here/debugger-env-check.c" -ladvapi32
 debug=fixme-all check "debugger environment" '^env ok' "0002" "$wine" "$tmp/debugger.exe" env
 debug=fixme-all check "survive a hang report" '^survive ok' "0003" "$wine" "$tmp/debugger.exe" survive
+
+build -D_WIN32_WINNT=0x0A00 -o "$tmp/notify.exe" "$here/reg-notify-check.c" -ladvapi32
+check "async registry notification" '^notify ok' "0006" "$wine" "$tmp/notify.exe"
 
 build -municode -o "$tmp/ui.exe" "$here/window-ui-check.c" -luser32 -lgdi32
 for round in 1 2 3 4 5; do

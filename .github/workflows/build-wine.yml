@@ -34,8 +34,8 @@ jobs:
             patches: ""
           - package: oow-anim       # เฉพาะแอนิเมชัน เหมือน runner รอบ 51714482073
             patches: "0001"
-          - package: oow-fix        # แก้ Word ปิดเองและหน้าต่างลูกหาย ไม่มีแอนิเมชัน
-            patches: "0002 0003 0004 0005"
+          - package: oow-fix        # แก้แครช App-V, Word ปิดเองและหน้าต่างลูกหาย ไม่มีแอนิเมชัน
+            patches: "0002 0003 0004 0005 0006"
     runs-on: ubuntu-latest
     container: debian:sid
     timeout-minutes: 300

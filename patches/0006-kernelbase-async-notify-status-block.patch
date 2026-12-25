@@ -1,0 +1,33 @@
+kernelbase: Don't pass a stack status block to asynchronous NtNotifyChangeKey().
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+LGPL-2.1-or-later เหมือน Wine
+
+RegNotifyChangeKeyValue() ส่งที่อยู่ของ IO_STATUS_BLOCK บน stack แม้เป็นคำขอแบบ async ซึ่งฟังก์ชันจบก่อนงานเสร็จ
+Wine เองไม่เขียนค่านี้ แต่ App-V ของ Office ดัก NtNotifyChangeKey จำที่อยู่ไว้ แล้วให้ work item เขียน 16 ไบต์
+กลับไปเมื่อคีย์ถูกปิด จึงทับที่อยู่สำหรับกลับบน stack ของเธรดที่กำลังทำอย่างอื่น แล้วโปรแกรมไปรันที่ที่อยู่ 0
+
+ทดสอบด้วย tools/reg-notify-check.c
+
+diff --git a/dlls/kernelbase/registry.c b/dlls/kernelbase/registry.c
+index 5555e17..ca0bbd2 100644
+--- a/dlls/kernelbase/registry.c
++++ b/dlls/kernelbase/registry.c
+@@ -2754,6 +2754,8 @@ LSTATUS WINAPI RegNotifyChangeKeyValue( HKEY hkey, BOOL fWatchSubTree,
+                                         BOOL fAsync )
+ {
+     NTSTATUS status;
++    /* the status block of an asynchronous request is written after we return */
++    static IO_STATUS_BLOCK async_iosb;
+     IO_STATUS_BLOCK iosb;
+ 
+     hkey = get_special_root_hkey( hkey );
+@@ -2762,7 +2764,7 @@ LSTATUS WINAPI RegNotifyChangeKeyValue( HKEY hkey, BOOL fWatchSubTree,
+     TRACE("(%p,%i,%ld,%p,%i)\n", hkey, fWatchSubTree, fdwNotifyFilter,
+           hEvent, fAsync);
+ 
+-    status = NtNotifyChangeKey( hkey, hEvent, NULL, NULL, &iosb,
++    status = NtNotifyChangeKey( hkey, hEvent, NULL, NULL, fAsync ? &async_iosb : &iosb,
+                                 fdwNotifyFilter, fWatchSubTree, NULL, 0,
+                                 fAsync);
+ 

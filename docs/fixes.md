@@ -14,7 +14,7 @@ Bottles 67.12 Flatpak, `soda-11.0-39-experimental`, DXVK 3.1.1, Office 16.0.2032
 | Word ค้างหลังติดตั้ง | หายหลังตั้ง `EnableWinCompBackEnd\_all=0` พร้อมปิดแอนิเมชัน ภายหลังเปิดแอนิเมชันกลับ |
 | Word ค้างเมื่อเปิดคู่ Excel | `flatpak run` แต่ละครั้งแยก PID namespace แต่ใช้ wineserver เดียวกัน ให้ทุกแอปอยู่ใน sandbox เดียว ลอง 1 รอบไม่ค้าง |
 | Word แครชใน `csi.dll` | **ยังไม่แก้** ดู [csi-crash.md](csi-crash.md) |
-| Word ปิดเองใน 8-23 วินาที หรือค้าง กับ runner `office-on-wine` | แก้บางส่วนในแพตช์ 0002 และ 0003 **ยังไม่ได้ลองกับ Word** ดู [word-crash.md](word-crash.md) |
+| Word ปิดเองใน 8-23 วินาที หรือค้าง กับ runner `office-on-wine` | แก้ในแพตช์ 0002, 0003 และ 0006 **ยังไม่ได้ลองกับ Word** ดู [word-crash.md](word-crash.md) |
 | จุดดำหลังสลับหน้าต่าง และ Overview ไม่มีภาพ | **ยังไม่ได้ลองวิธีแก้** คาดว่าแพตช์ `winex11-office-layered-children` ของ office-bringup ช่วยได้ ดู [runner.md](runner.md) |
 | หน้าต่างขาวทั้งบาน | เกิดจาก `DisableHardwareAcceleration=1` เพราะ Office ขอ WARP ซึ่ง DXVK ไม่รองรับ **อย่าตั้งค่านี้** |
 | ตัวหนังสือไม่ชัด | คาดว่า Segoe UI ที่คัดลอกเข้าไปแทน Selawik เอาออกแล้ว รอยืนยัน |
@@ -138,3 +138,11 @@ office-bringup วางหน้าต่างลูกแบบ layered (ร�
 
 ทดสอบด้วย `tools/window-ui-check.c` กับ xfwm4 บน Xvfb: ไม่มีแพตช์ล้ม 7-8 จาก 22 ข้อทุกรอบ,
 มี 0004 ล้มบางรอบ (4 จาก 24), มีทั้งสองผ่าน 24 จาก 24 รอบ **ยังไม่ได้ลองกับ Word หรือ KDE Wayland**
+
+### 0006-kernelbase-async-notify-status-block
+
+App-V เขียนผลการแจ้งเตือน registry กลับไปที่ตัวแปรบน stack ซึ่ง `RegNotifyChangeKeyValue()` ของ Wine เลิกใช้แล้ว
+คาดว่าเป็นสาเหตุที่ PowerPoint ปิดเองและเธรดของ Word แครช แพตช์ใช้ตัวแปร static สำหรับคำขอแบบ async แทน
+ดูข้อ 2 ใน [word-crash.md](word-crash.md)
+
+ทดสอบด้วย `tools/reg-notify-check.c`: ล้มก่อนแพตช์ ผ่านหลังแพตช์ **ยังไม่ได้ลองกับ Office**
