@@ -5,7 +5,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
-patches=" ${2-0001 0002 0003 0004 0005 0006 0007 0008} "
+patches=" ${2-0001 0002 0003 0004 0005 0006 0007 0008 0009} "
 wine=$root/dist-merged/bin/wine
 tmp=$(mktemp -d)
 failures=0
@@ -55,7 +55,7 @@ build -o "$tmp/race.exe" "$root/tools/layered-child-race.c" -luser32 -lgdi32
 check "layered-child-race" '^survived [0-9]+ rounds' "" "$wine" "$tmp/race.exe"
 
 "$here/build-check.sh" "$root" "$tmp/animation.exe" || exit 1
-check "composition animations" '^all checks passed' "0001" "$wine" "$tmp/animation.exe"
+check "composition animations" '^all checks passed' "0001 0009" "$wine" "$tmp/animation.exe"
 
 # ค่าเดียวกับที่ Bottles ตั้ง ห้ามใช้ -all เพราะจะปิด debugger ไปด้วย
 build -municode -o "$tmp/debugger.exe" "$here/debugger-env-check.c" -ladvapi32

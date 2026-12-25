@@ -1,0 +1,1506 @@
+windows.ui: Implement the shadows and geometric clips Office uses.
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series) หลังแพตช์ 0001
+LGPL-2.1-or-later เหมือน Wine
+
+เมื่อเปิดการวาดผ่าน Windows.UI.Composition ให้ Excel (EnableWinCompBackEnd\excel=1) Excel ปิดตัวเองตอนเริ่ม
+ด้วย 0x224d174d เพราะ ICompositor2::CreateDropShadow ตอบ E_NOTIMPL ไล่ดูทุก interface ของ
+Windows.UI.Composition ที่ Mso40UIwin32client.dll ขอ แล้วเพิ่มส่วนที่ยังขาด:
+- DropShadow (IDropShadow, IDropShadow2, ICompositionShadow) และ ISpriteVisual2 เงาเป็นสี่เหลี่ยมตามขนาดของ
+  visual ประมาณความเบลอด้วยสี่เหลี่ยมมุมมนซ้อนกัน เงาที่มี mask หรือใช้รูปทรงของเนื้อหายังไม่วาด
+- CompositionEllipseGeometry, CompositionRoundedRectangleGeometry และ CompositionGeometricClip
+- d2d1: GetBounds ของวงรีและสี่เหลี่ยมมุมมน ซึ่ง layer ที่ใช้ตัดภาพต้องใช้
+แอนิเมชันของเงาและ geometry ยังถูกข้าม
+
+ทดสอบด้วย tools/composition-animation-check.c
+
+diff --git a/dlls/d2d1/geometry.c b/dlls/d2d1/geometry.c
+index 04b1fd2..4016695 100644
+--- a/dlls/d2d1/geometry.c
++++ b/dlls/d2d1/geometry.c
+@@ -4510,12 +4510,40 @@ static void STDMETHODCALLTYPE d2d_ellipse_geometry_GetFactory(ID2D1EllipseGeomet
+     ID2D1Factory_AddRef(*factory = geometry->factory);
+ }
+ 
++/* The bounds of a shape's bounding box, which for a rotation or skew can be larger than the shape's own. */
++static void d2d_get_box_bounds(const D2D1_RECT_F *box, const D2D1_MATRIX_3X2_F *transform, D2D1_RECT_F *bounds)
++{
++    D2D1_POINT_2F p;
++
++    if (!transform)
++    {
++        *bounds = *box;
++        return;
++    }
++    bounds->left = bounds->top = FLT_MAX;
++    bounds->right = bounds->bottom = -FLT_MAX;
++    d2d_point_transform(&p, transform, box->left, box->top);
++    d2d_rect_expand(bounds, &p);
++    d2d_point_transform(&p, transform, box->left, box->bottom);
++    d2d_rect_expand(bounds, &p);
++    d2d_point_transform(&p, transform, box->right, box->bottom);
++    d2d_rect_expand(bounds, &p);
++    d2d_point_transform(&p, transform, box->right, box->top);
++    d2d_rect_expand(bounds, &p);
++}
++
+ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_GetBounds(ID2D1EllipseGeometry *iface,
+         const D2D1_MATRIX_3X2_F *transform, D2D1_RECT_F *bounds)
+ {
+-    FIXME("iface %p, transform %p, bounds %p stub!\n", iface, transform, bounds);
++    struct d2d_geometry *geometry = impl_from_ID2D1EllipseGeometry(iface);
++    const D2D1_ELLIPSE *e = &geometry->u.ellipse.ellipse;
++    D2D1_RECT_F box = {e->point.x - e->radiusX, e->point.y - e->radiusY,
++            e->point.x + e->radiusX, e->point.y + e->radiusY};
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, transform %p, bounds %p.\n", iface, transform, bounds);
++
++    d2d_get_box_bounds(&box, transform, bounds);
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_GetWidenedBounds(ID2D1EllipseGeometry *iface,
+@@ -5293,9 +5321,13 @@ static void STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_GetFactory(ID2D1Rou
+ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_GetBounds(ID2D1RoundedRectangleGeometry *iface,
+         const D2D1_MATRIX_3X2_F *transform, D2D1_RECT_F *bounds)
+ {
+-    FIXME("iface %p, transform %p, bounds %p stub!\n", iface, transform, bounds);
++    struct d2d_geometry *geometry = impl_from_ID2D1RoundedRectangleGeometry(iface);
++    D2D1_RECT_F box = geometry->u.rounded_rectangle.rounded_rect.rect;
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, transform %p, bounds %p.\n", iface, transform, bounds);
++
++    d2d_get_box_bounds(&box, transform, bounds);
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_GetWidenedBounds(ID2D1RoundedRectangleGeometry *iface,
+diff --git a/dlls/windows.ui/Makefile.in b/dlls/windows.ui/Makefile.in
+index a0b5807..2f13ce1 100644
+--- a/dlls/windows.ui/Makefile.in
++++ b/dlls/windows.ui/Makefile.in
+@@ -5,6 +5,7 @@ SOURCES = \
+ 	accessibilitysettings.c \
+ 	classes.idl \
+ 	composition.c \
++	composition_clip.c \
+ 	composition_path.c \
+ 	composition_shapes.c \
+ 	composition_shape_collection.c \
+diff --git a/dlls/windows.ui/composition.c b/dlls/windows.ui/composition.c
+index 679ab2f..c55c9cb 100644
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -1615,6 +1615,92 @@ struct implicit_map_vtbl
+ };
+ struct implicit_map_iface { const struct implicit_map_vtbl *lpVtbl; };
+ #undef OBJECT2_INSPECTABLE
++/* IDropShadow, ICompositionShadow and ISpriteVisual2 are not in our headers */
++struct drop_shadow_iface;
++struct drop_shadow_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( struct drop_shadow_iface *iface, REFIID iid, void **out );
++    ULONG (WINAPI *AddRef)( struct drop_shadow_iface *iface );
++    ULONG (WINAPI *Release)( struct drop_shadow_iface *iface );
++    HRESULT (WINAPI *GetIids)( struct drop_shadow_iface *iface, ULONG *count, IID **iids );
++    HRESULT (WINAPI *GetRuntimeClassName)( struct drop_shadow_iface *iface, HSTRING *name );
++    HRESULT (WINAPI *GetTrustLevel)( struct drop_shadow_iface *iface, TrustLevel *level );
++    HRESULT (WINAPI *get_BlurRadius)( struct drop_shadow_iface *iface, FLOAT *value );
++    HRESULT (WINAPI *put_BlurRadius)( struct drop_shadow_iface *iface, FLOAT value );
++    HRESULT (WINAPI *get_Color)( struct drop_shadow_iface *iface, struct Color *value );
++    HRESULT (WINAPI *put_Color)( struct drop_shadow_iface *iface, struct Color value );
++    HRESULT (WINAPI *get_Mask)( struct drop_shadow_iface *iface, ICompositionBrush **value );
++    HRESULT (WINAPI *put_Mask)( struct drop_shadow_iface *iface, ICompositionBrush *value );
++    HRESULT (WINAPI *get_Offset)( struct drop_shadow_iface *iface, struct Vector3 *value );
++    HRESULT (WINAPI *put_Offset)( struct drop_shadow_iface *iface, struct Vector3 value );
++    HRESULT (WINAPI *get_Opacity)( struct drop_shadow_iface *iface, FLOAT *value );
++    HRESULT (WINAPI *put_Opacity)( struct drop_shadow_iface *iface, FLOAT value );
++};
++struct drop_shadow_iface
++{
++    const struct drop_shadow_vtbl *lpVtbl;
++};
++
++struct drop_shadow2_iface;
++struct drop_shadow2_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( struct drop_shadow2_iface *iface, REFIID iid, void **out );
++    ULONG (WINAPI *AddRef)( struct drop_shadow2_iface *iface );
++    ULONG (WINAPI *Release)( struct drop_shadow2_iface *iface );
++    HRESULT (WINAPI *GetIids)( struct drop_shadow2_iface *iface, ULONG *count, IID **iids );
++    HRESULT (WINAPI *GetRuntimeClassName)( struct drop_shadow2_iface *iface, HSTRING *name );
++    HRESULT (WINAPI *GetTrustLevel)( struct drop_shadow2_iface *iface, TrustLevel *level );
++    HRESULT (WINAPI *get_SourcePolicy)( struct drop_shadow2_iface *iface, INT32 *value );
++    HRESULT (WINAPI *put_SourcePolicy)( struct drop_shadow2_iface *iface, INT32 value );
++};
++struct drop_shadow2_iface
++{
++    const struct drop_shadow2_vtbl *lpVtbl;
++};
++
++struct drop_shadow
++{
++    struct drop_shadow_iface iface;
++    struct drop_shadow2_iface iface2;
++    INT32 source_policy;         /* 1: the shape of the visual's content instead of its bounds */
++    IInspectable shadow_iface;   /* ICompositionShadow, which has no methods */
++    ICompositionObject ICompositionObject_iface;
++    ICompositionPropertySet *properties;
++    ICompositor *compositor;
++    ICompositionBrush *mask;
++    struct Color color;
++    struct Vector3 offset;
++    FLOAT blur_radius;
++    FLOAT opacity;
++    LONG ref;
++};
++
++struct sprite_visual2_iface;
++struct sprite_visual2_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( struct sprite_visual2_iface *iface, REFIID iid, void **out );
++    ULONG (WINAPI *AddRef)( struct sprite_visual2_iface *iface );
++    ULONG (WINAPI *Release)( struct sprite_visual2_iface *iface );
++    HRESULT (WINAPI *GetIids)( struct sprite_visual2_iface *iface, ULONG *count, IID **iids );
++    HRESULT (WINAPI *GetRuntimeClassName)( struct sprite_visual2_iface *iface, HSTRING *name );
++    HRESULT (WINAPI *GetTrustLevel)( struct sprite_visual2_iface *iface, TrustLevel *level );
++    HRESULT (WINAPI *get_Shadow)( struct sprite_visual2_iface *iface, IInspectable **value );
++    HRESULT (WINAPI *put_Shadow)( struct sprite_visual2_iface *iface, IInspectable *value );
++};
++struct sprite_visual2_iface
++{
++    const struct sprite_visual2_vtbl *lpVtbl;
++};
++
++static const GUID drop_shadow_iid = {0xcb977c07, 0xa154, 0x4851, {0x85, 0xe7, 0xa8, 0x92, 0x4c, 0x84, 0xfa, 0xd8}};
++static const GUID drop_shadow2_iid =
++    {0x6c4218bc, 0x15b9, 0x4c2d, {0x8d, 0x4a, 0x07, 0x67, 0xdf, 0x11, 0x97, 0x7a}};
++static const GUID composition_shadow_iid =
++    {0x329e52e2, 0x4335, 0x49cc, {0xb1, 0x4a, 0x37, 0x78, 0x2d, 0x10, 0xf0, 0xc4}};
++static const GUID sprite_visual2_iid =
++    {0x588c9664, 0x997a, 0x4850, {0x91, 0xfe, 0x53, 0xcb, 0x58, 0xf8, 0x1c, 0xe9}};
++static const IInspectableVtbl composition_shadow_vtbl;
++
+ struct sprite_visual;
+ static HRESULT visual_apply_implicit_animation(struct sprite_visual *impl,const WCHAR *name);
+ 
+@@ -1628,6 +1714,8 @@ struct sprite_visual
+     struct redirect_visual_iface redirect_iface;
+     IVisual *source;
+     BOOL is_redirect;
++    struct sprite_visual2_iface sprite2_iface;
++    struct drop_shadow *shadow;
+     struct composition_object2_iface object2_iface;
+     HSTRING comment;
+     IInspectable *implicit_animations;
+@@ -1716,6 +1804,9 @@ static HRESULT WINAPI sprite_visual_QueryInterface( ISpriteVisual *iface, REFIID
+     else if (IsEqualGUID(iid, &IID_ISpriteVisual) && !impl_from_ISpriteVisual(iface)->is_redirect &&
+             !impl_from_ISpriteVisual(iface)->is_shape)
+         *out = iface;
++    else if (IsEqualGUID(iid, &sprite_visual2_iid) && !impl_from_ISpriteVisual(iface)->is_redirect &&
++            !impl_from_ISpriteVisual(iface)->is_shape)
++        *out = &impl_from_ISpriteVisual(iface)->sprite2_iface;
+     else if (IsEqualGUID(iid,&composition_object2_iid))
+         *out = &impl_from_ISpriteVisual(iface)->object2_iface;
+     else if (IsEqualGUID( iid, &IID_IVisual ))
+@@ -1768,6 +1859,7 @@ static ULONG WINAPI sprite_visual_Release( ISpriteVisual *iface )
+             }
+             ICompositionBrush_Release( impl->brush );
+         }
++        if (impl->shadow) IInspectable_Release( &impl->shadow->shadow_iface );
+         visual_stop_channels( impl, NULL, FALSE );
+         for (i = 0; i < ARRAY_SIZE(impl->component_expressions); ++i)
+             if (impl->component_expressions[i]) IExpressionAnimation_Release( impl->component_expressions[i] );
+@@ -2122,6 +2214,86 @@ static const ISpriteVisualVtbl sprite_visual_vtbl =
+     sprite_visual_put_Brush,
+ };
+ 
++static inline struct sprite_visual *impl_from_sprite_visual2( struct sprite_visual2_iface *iface )
++{
++    return CONTAINING_RECORD( iface, struct sprite_visual, sprite2_iface );
++}
++
++static HRESULT WINAPI sprite_visual2_QueryInterface( struct sprite_visual2_iface *iface, REFIID iid, void **out )
++{
++    return ISpriteVisual_QueryInterface( &impl_from_sprite_visual2( iface )->ISpriteVisual_iface, iid, out );
++}
++
++static ULONG WINAPI sprite_visual2_AddRef( struct sprite_visual2_iface *iface )
++{
++    return ISpriteVisual_AddRef( &impl_from_sprite_visual2( iface )->ISpriteVisual_iface );
++}
++
++static ULONG WINAPI sprite_visual2_Release( struct sprite_visual2_iface *iface )
++{
++    return ISpriteVisual_Release( &impl_from_sprite_visual2( iface )->ISpriteVisual_iface );
++}
++
++static HRESULT WINAPI sprite_visual2_GetIids( struct sprite_visual2_iface *iface, ULONG *count, IID **iids )
++{
++    return ISpriteVisual_GetIids( &impl_from_sprite_visual2( iface )->ISpriteVisual_iface, count, iids );
++}
++
++static HRESULT WINAPI sprite_visual2_GetRuntimeClassName( struct sprite_visual2_iface *iface, HSTRING *name )
++{
++    return ISpriteVisual_GetRuntimeClassName( &impl_from_sprite_visual2( iface )->ISpriteVisual_iface, name );
++}
++
++static HRESULT WINAPI sprite_visual2_GetTrustLevel( struct sprite_visual2_iface *iface, TrustLevel *level )
++{
++    return ISpriteVisual_GetTrustLevel( &impl_from_sprite_visual2( iface )->ISpriteVisual_iface, level );
++}
++
++static HRESULT WINAPI sprite_visual2_get_Shadow( struct sprite_visual2_iface *iface, IInspectable **value )
++{
++    struct sprite_visual *impl = impl_from_sprite_visual2( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = impl->shadow ? &impl->shadow->shadow_iface : NULL;
++    if (*value) IInspectable_AddRef( *value );
++    return S_OK;
++}
++
++static HRESULT WINAPI sprite_visual2_put_Shadow( struct sprite_visual2_iface *iface, IInspectable *value )
++{
++    struct sprite_visual *impl = impl_from_sprite_visual2( iface );
++    struct drop_shadow *previous = impl->shadow;
++    IInspectable *shadow = NULL;
++    HRESULT hr;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (value)
++    {
++        if (FAILED(hr = IInspectable_QueryInterface( value, &composition_shadow_iid, (void **)&shadow ))) return hr;
++        if (shadow->lpVtbl != &composition_shadow_vtbl)
++        {
++            IInspectable_Release( shadow );
++            return E_INVALIDARG;
++        }
++    }
++    impl->shadow = shadow ? CONTAINING_RECORD( shadow, struct drop_shadow, shadow_iface ) : NULL;
++    if (previous) IInspectable_Release( &previous->shadow_iface );
++    return S_OK;
++}
++
++static const struct sprite_visual2_vtbl sprite_visual2_vtbl =
++{
++    sprite_visual2_QueryInterface,
++    sprite_visual2_AddRef,
++    sprite_visual2_Release,
++    sprite_visual2_GetIids,
++    sprite_visual2_GetRuntimeClassName,
++    sprite_visual2_GetTrustLevel,
++    sprite_visual2_get_Shadow,
++    sprite_visual2_put_Shadow,
++};
++
+ static HRESULT WINAPI visual_QueryInterface( IVisual *iface, REFIID iid, void **out )
+ {
+     struct sprite_visual *impl = sprite_visual_from_IVisual( iface );
+@@ -7817,6 +7989,7 @@ static HRESULT WINAPI compositor_CreateSpriteVisual( ICompositor *iface, ISprite
+     impl->IVisual_iface.lpVtbl = &visual_vtbl;
+     impl->redirect_iface.lpVtbl = &redirect_visual_vtbl;
+     impl->object2_iface.lpVtbl = &visual_object2_vtbl;
++    impl->sprite2_iface.lpVtbl = &sprite_visual2_vtbl;
+     impl->IVisual2_iface.lpVtbl = &visual2_vtbl;
+     impl->IContainerVisual_iface.lpVtbl = &container_visual_vtbl;
+     impl->ICompositionObject_iface.lpVtbl = &sprite_visual_composition_object_vtbl;
+@@ -8852,7 +9025,439 @@ static HRESULT WINAPI compositor2_CreateAnimationGroup( struct compositor2_iface
+ 
+ DEFINE_COMPOSITOR2_CREATE_METHOD(CreateBackdropBrush)
+ DEFINE_COMPOSITOR2_CREATE_METHOD(CreateDistantLight)
+-DEFINE_COMPOSITOR2_CREATE_METHOD(CreateDropShadow)
++static inline struct drop_shadow *impl_from_drop_shadow( struct drop_shadow_iface *iface )
++{
++    return CONTAINING_RECORD( iface, struct drop_shadow, iface );
++}
++
++static inline struct drop_shadow *drop_shadow_from_shadow( IInspectable *iface )
++{
++    return CONTAINING_RECORD( iface, struct drop_shadow, shadow_iface );
++}
++
++static inline struct drop_shadow *drop_shadow_from_ICompositionObject( ICompositionObject *iface )
++{
++    return CONTAINING_RECORD( iface, struct drop_shadow, ICompositionObject_iface );
++}
++
++static HRESULT drop_shadow_query_interface( struct drop_shadow *impl, REFIID iid, void **out )
++{
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &drop_shadow_iid ))
++        *out = &impl->iface;
++    else if (IsEqualGUID( iid, &drop_shadow2_iid )) *out = &impl->iface2;
++    else if (IsEqualGUID( iid, &composition_shadow_iid )) *out = &impl->shadow_iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionObject )) *out = &impl->ICompositionObject_iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        return E_NOINTERFACE;
++    }
++    InterlockedIncrement( &impl->ref );
++    return S_OK;
++}
++
++static ULONG drop_shadow_release( struct drop_shadow *impl )
++{
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        if (impl->mask) ICompositionBrush_Release( impl->mask );
++        ICompositionPropertySet_Release( impl->properties );
++        ICompositor_Release( impl->compositor );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT drop_shadow_get_iids( ULONG *count, IID **iids )
++{
++    if (!count || !iids) return E_POINTER;
++    *count = 0;
++    if (!(*iids = CoTaskMemAlloc( 3 * sizeof(**iids) ))) return E_OUTOFMEMORY;
++    (*iids)[0] = drop_shadow_iid;
++    (*iids)[1] = composition_shadow_iid;
++    (*iids)[2] = IID_ICompositionObject;
++    *count = 3;
++    return S_OK;
++}
++
++static HRESULT drop_shadow_get_class_name( HSTRING *name )
++{
++    static const WCHAR class_name[] = L"Windows.UI.Composition.DropShadow";
++
++    if (!name) return E_POINTER;
++    return WindowsCreateString( class_name, ARRAY_SIZE(class_name) - 1, name );
++}
++
++static HRESULT WINAPI drop_shadow_QueryInterface( struct drop_shadow_iface *iface, REFIID iid, void **out )
++{
++    return drop_shadow_query_interface( impl_from_drop_shadow( iface ), iid, out );
++}
++
++static ULONG WINAPI drop_shadow_AddRef( struct drop_shadow_iface *iface )
++{
++    return InterlockedIncrement( &(impl_from_drop_shadow( iface ))->ref );
++}
++
++static ULONG WINAPI drop_shadow_Release( struct drop_shadow_iface *iface )
++{
++    return drop_shadow_release( impl_from_drop_shadow( iface ) );
++}
++
++static HRESULT WINAPI drop_shadow_GetIids( struct drop_shadow_iface *iface, ULONG *count, IID **iids )
++{
++    return drop_shadow_get_iids( count, iids );
++}
++
++static HRESULT WINAPI drop_shadow_GetRuntimeClassName( struct drop_shadow_iface *iface, HSTRING *name )
++{
++    return drop_shadow_get_class_name( name );
++}
++
++static HRESULT WINAPI drop_shadow_GetTrustLevel( struct drop_shadow_iface *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_get_BlurRadius( struct drop_shadow_iface *iface, FLOAT *value )
++{
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = impl_from_drop_shadow( iface )->blur_radius;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_put_BlurRadius( struct drop_shadow_iface *iface, FLOAT value )
++{
++    struct drop_shadow *impl = impl_from_drop_shadow( iface );
++
++    TRACE( "iface %p.\n", iface );
++    impl->blur_radius = value;
++    compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_get_Color( struct drop_shadow_iface *iface, struct Color *value )
++{
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = impl_from_drop_shadow( iface )->color;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_put_Color( struct drop_shadow_iface *iface, struct Color value )
++{
++    struct drop_shadow *impl = impl_from_drop_shadow( iface );
++
++    TRACE( "iface %p.\n", iface );
++    impl->color = value;
++    compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_get_Mask( struct drop_shadow_iface *iface, ICompositionBrush **value )
++{
++    struct drop_shadow *impl = impl_from_drop_shadow( iface );
++
++    if (!value) return E_POINTER;
++    if ((*value = impl->mask)) ICompositionBrush_AddRef( *value );
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_put_Mask( struct drop_shadow_iface *iface, ICompositionBrush *value )
++{
++    struct drop_shadow *impl = impl_from_drop_shadow( iface );
++    ICompositionBrush *previous = impl->mask;
++
++    if (value) FIXME( "shadows with a mask are not drawn.\n" );
++    if (value) ICompositionBrush_AddRef( value );
++    impl->mask = value;
++    if (previous) ICompositionBrush_Release( previous );
++    compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_get_Offset( struct drop_shadow_iface *iface, struct Vector3 *value )
++{
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = impl_from_drop_shadow( iface )->offset;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_put_Offset( struct drop_shadow_iface *iface, struct Vector3 value )
++{
++    struct drop_shadow *impl = impl_from_drop_shadow( iface );
++
++    TRACE( "iface %p.\n", iface );
++    impl->offset = value;
++    compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_get_Opacity( struct drop_shadow_iface *iface, FLOAT *value )
++{
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = impl_from_drop_shadow( iface )->opacity;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_put_Opacity( struct drop_shadow_iface *iface, FLOAT value )
++{
++    struct drop_shadow *impl = impl_from_drop_shadow( iface );
++
++    TRACE( "iface %p.\n", iface );
++    impl->opacity = value;
++    compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
++    return S_OK;
++}
++
++static const struct drop_shadow_vtbl drop_shadow_vtbl =
++{
++    drop_shadow_QueryInterface,
++    drop_shadow_AddRef,
++    drop_shadow_Release,
++    drop_shadow_GetIids,
++    drop_shadow_GetRuntimeClassName,
++    drop_shadow_GetTrustLevel,
++    drop_shadow_get_BlurRadius,
++    drop_shadow_put_BlurRadius,
++    drop_shadow_get_Color,
++    drop_shadow_put_Color,
++    drop_shadow_get_Mask,
++    drop_shadow_put_Mask,
++    drop_shadow_get_Offset,
++    drop_shadow_put_Offset,
++    drop_shadow_get_Opacity,
++    drop_shadow_put_Opacity,
++};
++
++static inline struct drop_shadow *impl_from_drop_shadow2( struct drop_shadow2_iface *iface )
++{
++    return CONTAINING_RECORD( iface, struct drop_shadow, iface2 );
++}
++
++static HRESULT WINAPI drop_shadow2_QueryInterface( struct drop_shadow2_iface *iface, REFIID iid, void **out )
++{
++    return drop_shadow_query_interface( impl_from_drop_shadow2( iface ), iid, out );
++}
++
++static ULONG WINAPI drop_shadow2_AddRef( struct drop_shadow2_iface *iface )
++{
++    return InterlockedIncrement( &impl_from_drop_shadow2( iface )->ref );
++}
++
++static ULONG WINAPI drop_shadow2_Release( struct drop_shadow2_iface *iface )
++{
++    return drop_shadow_release( impl_from_drop_shadow2( iface ) );
++}
++
++static HRESULT WINAPI drop_shadow2_GetIids( struct drop_shadow2_iface *iface, ULONG *count, IID **iids )
++{
++    return drop_shadow_get_iids( count, iids );
++}
++
++static HRESULT WINAPI drop_shadow2_GetRuntimeClassName( struct drop_shadow2_iface *iface, HSTRING *name )
++{
++    return drop_shadow_get_class_name( name );
++}
++
++static HRESULT WINAPI drop_shadow2_GetTrustLevel( struct drop_shadow2_iface *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow2_get_SourcePolicy( struct drop_shadow2_iface *iface, INT32 *value )
++{
++    if (!value) return E_POINTER;
++    *value = impl_from_drop_shadow2( iface )->source_policy;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow2_put_SourcePolicy( struct drop_shadow2_iface *iface, INT32 value )
++{
++    struct drop_shadow *impl = impl_from_drop_shadow2( iface );
++
++    if (value) FIXME( "shadows with the shape of the content are not drawn.\n" );
++    impl->source_policy = value;
++    compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
++    return S_OK;
++}
++
++static const struct drop_shadow2_vtbl drop_shadow2_vtbl =
++{
++    drop_shadow2_QueryInterface,
++    drop_shadow2_AddRef,
++    drop_shadow2_Release,
++    drop_shadow2_GetIids,
++    drop_shadow2_GetRuntimeClassName,
++    drop_shadow2_GetTrustLevel,
++    drop_shadow2_get_SourcePolicy,
++    drop_shadow2_put_SourcePolicy,
++};
++
++static HRESULT WINAPI composition_shadow_QueryInterface( IInspectable *iface, REFIID iid, void **out )
++{
++    return drop_shadow_query_interface( drop_shadow_from_shadow( iface ), iid, out );
++}
++
++static ULONG WINAPI composition_shadow_AddRef( IInspectable *iface )
++{
++    return InterlockedIncrement( &(drop_shadow_from_shadow( iface ))->ref );
++}
++
++static ULONG WINAPI composition_shadow_Release( IInspectable *iface )
++{
++    return drop_shadow_release( drop_shadow_from_shadow( iface ) );
++}
++
++static HRESULT WINAPI composition_shadow_GetIids( IInspectable *iface, ULONG *count, IID **iids )
++{
++    return drop_shadow_get_iids( count, iids );
++}
++
++static HRESULT WINAPI composition_shadow_GetRuntimeClassName( IInspectable *iface, HSTRING *name )
++{
++    return drop_shadow_get_class_name( name );
++}
++
++static HRESULT WINAPI composition_shadow_GetTrustLevel( IInspectable *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static const IInspectableVtbl composition_shadow_vtbl =
++{
++    composition_shadow_QueryInterface,
++    composition_shadow_AddRef,
++    composition_shadow_Release,
++    composition_shadow_GetIids,
++    composition_shadow_GetRuntimeClassName,
++    composition_shadow_GetTrustLevel,
++};
++
++static HRESULT WINAPI drop_shadow_object_QueryInterface( ICompositionObject *iface, REFIID iid, void **out )
++{
++    return drop_shadow_query_interface( drop_shadow_from_ICompositionObject( iface ), iid, out );
++}
++
++static ULONG WINAPI drop_shadow_object_AddRef( ICompositionObject *iface )
++{
++    return InterlockedIncrement( &(drop_shadow_from_ICompositionObject( iface ))->ref );
++}
++
++static ULONG WINAPI drop_shadow_object_Release( ICompositionObject *iface )
++{
++    return drop_shadow_release( drop_shadow_from_ICompositionObject( iface ) );
++}
++
++static HRESULT WINAPI drop_shadow_object_GetIids( ICompositionObject *iface, ULONG *count, IID **iids )
++{
++    return drop_shadow_get_iids( count, iids );
++}
++
++static HRESULT WINAPI drop_shadow_object_GetRuntimeClassName( ICompositionObject *iface, HSTRING *name )
++{
++    return drop_shadow_get_class_name( name );
++}
++
++static HRESULT WINAPI drop_shadow_object_GetTrustLevel( ICompositionObject *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_object_get_Compositor( ICompositionObject *iface, ICompositor **value )
++{
++    if (!value) return E_POINTER;
++    *value = drop_shadow_from_ICompositionObject( iface )->compositor;
++    ICompositor_AddRef( *value );
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_object_get_Dispatcher( ICompositionObject *iface, ICoreDispatcher **value )
++{
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_object_get_Properties( ICompositionObject *iface, ICompositionPropertySet **value )
++{
++    if (!value) return E_POINTER;
++    *value = drop_shadow_from_ICompositionObject( iface )->properties;
++    ICompositionPropertySet_AddRef( *value );
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_object_StartAnimation( ICompositionObject *iface, HSTRING name,
++        ICompositionAnimation *animation )
++{
++    FIXME( "iface %p, name %s, animation %p: shadow animations are ignored.\n", iface,
++            debugstr_hstring( name ), animation );
++    return name && animation ? S_OK : E_INVALIDARG;
++}
++
++static HRESULT WINAPI drop_shadow_object_StopAnimation( ICompositionObject *iface, HSTRING name )
++{
++    return name ? S_OK : E_INVALIDARG;
++}
++
++static const ICompositionObjectVtbl drop_shadow_object_vtbl =
++{
++    drop_shadow_object_QueryInterface,
++    drop_shadow_object_AddRef,
++    drop_shadow_object_Release,
++    drop_shadow_object_GetIids,
++    drop_shadow_object_GetRuntimeClassName,
++    drop_shadow_object_GetTrustLevel,
++    drop_shadow_object_get_Compositor,
++    drop_shadow_object_get_Dispatcher,
++    drop_shadow_object_get_Properties,
++    drop_shadow_object_StartAnimation,
++    drop_shadow_object_StopAnimation,
++};
++
++static HRESULT WINAPI compositor2_CreateDropShadow( struct compositor2_iface *iface, IInspectable **result )
++{
++    ICompositor *compositor = &impl_from_compositor2( iface )->ICompositor_iface;
++    struct drop_shadow *impl;
++    HRESULT hr;
++
++    TRACE( "iface %p, result %p.\n", iface, result );
++    if (!result) return E_POINTER;
++    *result = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->iface.lpVtbl = &drop_shadow_vtbl;
++    impl->iface2.lpVtbl = &drop_shadow2_vtbl;
++    impl->shadow_iface.lpVtbl = &composition_shadow_vtbl;
++    impl->ICompositionObject_iface.lpVtbl = &drop_shadow_object_vtbl;
++    impl->ref = 1;
++    impl->color.A = 255;
++    impl->blur_radius = 9.0f;
++    impl->opacity = 1.0f;
++    if (FAILED(hr = composition_property_set_create( compositor, &impl->properties )))
++    {
++        free( impl );
++        return hr;
++    }
++    impl->compositor = compositor;
++    ICompositor_AddRef( compositor );
++    *result = (IInspectable *)&impl->iface;
++    return S_OK;
++}
+ static const GUID implicit_pair_iid = {0x3b9a274f,0x891d,0x5208,{0x96,0xbb,0xe3,0xf4,0x0c,0x80,0x9e,0x9b}};
+ static const GUID implicit_iterator_iid = {0x85924e77,0xfc46,0x5a0d,{0xbd,0xaf,0x46,0x3c,0x4f,0x86,0xc1,0x72}};
+ static const GUID implicit_iterable_iid = {0xc739c420,0x64b2,0x53f2,{0x89,0xb9,0x05,0x90,0x6a,0xba,0x7c,0xb0}};
+@@ -10710,15 +11315,24 @@ DEFINE_COMPOSITOR5_CREATE_METHOD(CreateBounceScalarAnimation)
+ DEFINE_COMPOSITOR5_CREATE_METHOD(CreateBounceVector2Animation)
+ DEFINE_COMPOSITOR5_CREATE_METHOD(CreateBounceVector3Animation)
+ DEFINE_COMPOSITOR5_CREATE_METHOD(CreateContainerShape)
+-DEFINE_COMPOSITOR5_CREATE_METHOD(CreateEllipseGeometry)
+ DEFINE_COMPOSITOR5_CREATE_METHOD(CreateLineGeometry)
+ DEFINE_COMPOSITOR5_CREATE_METHOD(CreatePathKeyFrameAnimation)
+ DEFINE_COMPOSITOR5_CREATE_METHOD(CreateRectangleGeometry)
+-DEFINE_COMPOSITOR5_CREATE_METHOD(CreateRoundedRectangleGeometry)
+ DEFINE_COMPOSITOR5_CREATE_METHOD(CreateViewBox)
+ 
+ #undef DEFINE_COMPOSITOR5_CREATE_METHOD
+ 
++static HRESULT WINAPI compositor5_CreateEllipseGeometry( struct compositor5_iface *iface, IInspectable **result )
++{
++    return composition_primitive_geometry_create( &impl_from_compositor5( iface )->ICompositor_iface, TRUE, result );
++}
++
++static HRESULT WINAPI compositor5_CreateRoundedRectangleGeometry( struct compositor5_iface *iface,
++        IInspectable **result )
++{
++    return composition_primitive_geometry_create( &impl_from_compositor5( iface )->ICompositor_iface, FALSE, result );
++}
++
+ static HRESULT WINAPI compositor5_CreatePathGeometry( struct compositor5_iface *iface,
+         IInspectable **result )
+ {
+@@ -10869,20 +11483,10 @@ static HRESULT WINAPI compositor6_GetTrustLevel( struct compositor6_iface *iface
+     return ICompositor_GetTrustLevel( &impl->ICompositor_iface, level );
+ }
+ 
+-#define DEFINE_COMPOSITOR6_CREATE_METHOD(name) \
+-    static HRESULT WINAPI compositor6_##name( struct compositor6_iface *iface, \
+-            IInspectable **result ) \
+-    { \
+-        FIXME( "iface %p, result %p stub!\n", iface, result ); \
+-        if (!result) return E_POINTER; \
+-        *result = NULL; \
+-        return E_NOTIMPL; \
+-    }
+-
+-DEFINE_COMPOSITOR6_CREATE_METHOD(CreateGeometricClip)
+-
+-
+-#undef DEFINE_COMPOSITOR6_CREATE_METHOD
++static HRESULT WINAPI compositor6_CreateGeometricClip( struct compositor6_iface *iface, IInspectable **result )
++{
++    return composition_geometric_clip_create( &impl_from_compositor6( iface )->ICompositor_iface, NULL, result );
++}
+ 
+ static HRESULT WINAPI compositor6_CreateBooleanKeyFrameAnimation( struct compositor6_iface *iface,
+         IInspectable **result )
+@@ -10895,10 +11499,7 @@ static HRESULT WINAPI compositor6_CreateBooleanKeyFrameAnimation( struct composi
+ static HRESULT WINAPI compositor6_CreateGeometricClipWithGeometry( struct compositor6_iface *iface,
+         IInspectable *geometry, IInspectable **result )
+ {
+-    FIXME( "iface %p, geometry %p, result %p stub!\n", iface, geometry, result );
+-    if (!result) return E_POINTER;
+-    *result = NULL;
+-    return E_NOTIMPL;
++    return composition_geometric_clip_create( &impl_from_compositor6( iface )->ICompositor_iface, geometry, result );
+ }
+ 
+ static HRESULT WINAPI compositor6_CreateRedirectVisualWithSourceVisual( struct compositor6_iface *iface,
+@@ -12402,12 +13003,55 @@ static BOOL visual_is_animating( IVisual *visual, UINT depth )
+     return FALSE;
+ }
+ 
++/* The shadow of a rectangle. The blur is approximated with stacked rounded rectangles, whose
++ * accumulated opacity follows a smooth step from one blur radius outside the edge to one inside. */
++static HRESULT draw_drop_shadow( ID2D1DeviceContext *context, const struct drop_shadow *shadow,
++        const D2D1_RECT_F *bounds, FLOAT opacity )
++{
++    FLOAT blur = shadow->blur_radius, alpha, total = 0.0f, target, position, radius;
++    D2D1_ROUNDED_RECT rect;
++    ID2D1SolidColorBrush *brush;
++    D2D1_COLOR_F color;
++    UINT i, steps;
++    HRESULT hr;
++
++    if (!(blur > 0.0f)) blur = 0.0f;
++    if (blur > 256.0f) blur = 256.0f;
++    alpha = opacity * shadow->opacity * shadow->color.A / 255.0f;
++    if (shadow->mask || shadow->source_policy || !(alpha > 0.0f)) return S_OK;
++    if (alpha > 1.0f) alpha = 1.0f;
++    steps = blur < 1.0f ? 1 : blur > 12.0f ? 12 : (UINT)blur + 1;
++
++    color = (D2D1_COLOR_F){shadow->color.R / 255.0f, shadow->color.G / 255.0f, shadow->color.B / 255.0f, 1.0f};
++    if (FAILED(hr = ID2D1DeviceContext_CreateSolidColorBrush( context, &color, NULL, &brush ))) return hr;
++    for (i = 0; i < steps; ++i)
++    {
++        position = (i + 1.0f) / steps;
++        target = alpha * position * position * (3.0f - 2.0f * position);
++        /* what this layer needs for the layers so far to add up to the target */
++        ID2D1SolidColorBrush_SetOpacity( brush, total < 1.0f ? (target - total) / (1.0f - total) : 0.0f );
++        total = target;
++        radius = blur * (1.0f - 2.0f * (i + 0.5f) / steps);
++        rect.rect = (D2D1_RECT_F){bounds->left + shadow->offset.X - radius, bounds->top + shadow->offset.Y - radius,
++                bounds->right + shadow->offset.X + radius, bounds->bottom + shadow->offset.Y + radius};
++        if (rect.rect.right <= rect.rect.left || rect.rect.bottom <= rect.rect.top) break;
++        rect.radiusX = rect.radiusY = radius + blur;
++        if (rect.radiusX > (rect.rect.right - rect.rect.left) / 2.0f) rect.radiusX = (rect.rect.right - rect.rect.left) / 2.0f;
++        if (rect.radiusY > (rect.rect.bottom - rect.rect.top) / 2.0f) rect.radiusY = (rect.rect.bottom - rect.rect.top) / 2.0f;
++        if (rect.radiusX < 0.5f) ID2D1DeviceContext_FillRectangle( context, &rect.rect, (ID2D1Brush *)brush );
++        else ID2D1DeviceContext_FillRoundedRectangle( context, &rect, (ID2D1Brush *)brush );
++    }
++    ID2D1SolidColorBrush_Release( brush );
++    return S_OK;
++}
++
+ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *visual,
+         FLOAT x, FLOAT y, FLOAT parent_width, FLOAT parent_height, FLOAT opacity, UINT depth )
+ {
+     FLOAT channels[CHANNEL_COUNT];
+     struct sprite_visual *impl;
+     struct visual_collection *children;
++    ID2D1Geometry *clip_geometry = NULL;
+     IInsetClip *clip = NULL;
+     D2D1_RECT_F bounds, clip_bounds;
+     D2D1_MATRIX_3X2_F parent, local, transform;
+@@ -12458,6 +13102,8 @@ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *vi
+             local._31 * parent._12 + local._32 * parent._22 + parent._32};
+     ID2D1DeviceContext_SetTransform( context, &transform );
+     bounds = (D2D1_RECT_F){0.0f, 0.0f, width, height};
++    if (impl->shadow && width > 0.0f && height > 0.0f)
++        hr = draw_drop_shadow( context, impl->shadow, &bounds, opacity );
+ 
+     if (impl->clip && SUCCEEDED(ICompositionClip_QueryInterface( impl->clip,
+             &IID_IInsetClip, (void **)&clip )))
+@@ -12467,6 +13113,24 @@ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *vi
+                 bounds.right - inset->right, bounds.bottom - inset->bottom};
+         ID2D1DeviceContext_PushAxisAlignedClip( context, &clip_bounds, D2D1_ANTIALIAS_MODE_ALIASED );
+     }
++    else if (impl->clip)
++    {
++        ID2D1Factory *factory;
++
++        ID2D1DeviceContext_GetFactory( context, &factory );
++        if (composition_geometric_clip_get_geometry( impl->clip, factory, &clip_geometry ) == S_OK && clip_geometry)
++        {
++            D2D1_LAYER_PARAMETERS1 layer = {0};
++
++            ID2D1Geometry_GetBounds( clip_geometry, NULL, &layer.contentBounds );
++            layer.geometricMask = clip_geometry;
++            layer.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
++            layer.maskTransform = (D2D1_MATRIX_3X2_F){1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
++            layer.opacity = 1.0f;
++            ID2D1DeviceContext_PushLayer( context, &layer, NULL );
++        }
++        ID2D1Factory_Release( factory );
++    }
+     if (impl->is_redirect)
+     {
+         IVisual *source = visual_get_source(impl);
+@@ -12509,6 +13173,11 @@ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *vi
+         ID2D1DeviceContext_PopAxisAlignedClip( context );
+         IInsetClip_Release( clip );
+     }
++    if (clip_geometry)
++    {
++        ID2D1DeviceContext_PopLayer( context );
++        ID2D1Geometry_Release( clip_geometry );
++    }
+     ID2D1DeviceContext_SetTransform( context, &parent );
+     return hr;
+ }
+diff --git a/dlls/windows.ui/composition_clip.c b/dlls/windows.ui/composition_clip.c
+new file mode 100644
+index 0000000..7feee59
+--- /dev/null
++++ b/dlls/windows.ui/composition_clip.c
+@@ -0,0 +1,554 @@
++/* Windows.UI.Composition ellipse and rounded rectangle geometries, and geometric clips
++ *
++ * Copyright (C) 2026 office-on-wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++#include "d2d1_1.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(ui);
++
++/* ICompositionEllipseGeometry and ICompositionRoundedRectangleGeometry are not in our headers. Both
++ * are get / put pairs of Vector2: Center and Radius, or CornerRadius, Offset and Size. */
++struct primitive_iface;
++struct primitive_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( struct primitive_iface *iface, REFIID iid, void **out );
++    ULONG (WINAPI *AddRef)( struct primitive_iface *iface );
++    ULONG (WINAPI *Release)( struct primitive_iface *iface );
++    HRESULT (WINAPI *GetIids)( struct primitive_iface *iface, ULONG *count, IID **iids );
++    HRESULT (WINAPI *GetRuntimeClassName)( struct primitive_iface *iface, HSTRING *name );
++    HRESULT (WINAPI *GetTrustLevel)( struct primitive_iface *iface, TrustLevel *level );
++    HRESULT (WINAPI *get_0)( struct primitive_iface *iface, struct Vector2 *value );
++    HRESULT (WINAPI *put_0)( struct primitive_iface *iface, struct Vector2 value );
++    HRESULT (WINAPI *get_1)( struct primitive_iface *iface, struct Vector2 *value );
++    HRESULT (WINAPI *put_1)( struct primitive_iface *iface, struct Vector2 value );
++    HRESULT (WINAPI *get_2)( struct primitive_iface *iface, struct Vector2 *value );
++    HRESULT (WINAPI *put_2)( struct primitive_iface *iface, struct Vector2 value );
++};
++struct primitive_iface
++{
++    const struct primitive_vtbl *lpVtbl;
++};
++
++static const GUID ellipse_geometry_iid =
++    {0x4801f884, 0xf6ad, 0x4b93, {0xaf, 0xa9, 0x89, 0x7b, 0x64, 0xe5, 0x7b, 0x1f}};
++static const GUID rounded_rectangle_geometry_iid =
++    {0x8770c822, 0x1d50, 0x4b8b, {0xb0, 0x13, 0x7c, 0x9a, 0x0e, 0x46, 0x93, 0x5f}};
++static const GUID geometric_clip_iid =
++    {0xc840b581, 0x81c9, 0x4444, {0xa2, 0xc1, 0xcc, 0xae, 0xce, 0x3a, 0x50, 0xe5}};
++
++struct primitive_geometry
++{
++    struct primitive_iface primitive_iface;
++    ICompositionGeometry ICompositionGeometry_iface;
++    ICompositionObject ICompositionObject_iface;
++    BOOL ellipse;
++    ICompositor *compositor;
++    ICompositionPropertySet *properties;
++    struct Vector2 values[3];
++    FLOAT trim_end, trim_offset, trim_start;
++    LONG ref;
++};
++
++static inline struct primitive_geometry *impl_from_primitive( struct primitive_iface *iface )
++{
++    return CONTAINING_RECORD( iface, struct primitive_geometry, primitive_iface );
++}
++
++static HRESULT WINAPI primitive_QueryInterface( struct primitive_iface *iface, REFIID iid, void **out )
++{
++    struct primitive_geometry *impl = impl_from_primitive( iface );
++
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, impl->ellipse ? &ellipse_geometry_iid : &rounded_rectangle_geometry_iid )) *out = iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionGeometry )) *out = &impl->ICompositionGeometry_iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionObject )) *out = &impl->ICompositionObject_iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        return E_NOINTERFACE;
++    }
++    InterlockedIncrement( &impl->ref );
++    return S_OK;
++}
++
++static ULONG WINAPI primitive_AddRef( struct primitive_iface *iface )
++{
++    return InterlockedIncrement( &impl_from_primitive( iface )->ref );
++}
++
++static ULONG WINAPI primitive_Release( struct primitive_iface *iface )
++{
++    struct primitive_geometry *impl = impl_from_primitive( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        ICompositionPropertySet_Release( impl->properties );
++        ICompositor_Release( impl->compositor );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI primitive_GetIids( struct primitive_iface *iface, ULONG *count, IID **iids )
++{
++    if (!count || !iids) return E_POINTER;
++    *count = 0;
++    if (!(*iids = CoTaskMemAlloc( 3 * sizeof(**iids) ))) return E_OUTOFMEMORY;
++    (*iids)[0] = impl_from_primitive( iface )->ellipse ? ellipse_geometry_iid : rounded_rectangle_geometry_iid;
++    (*iids)[1] = IID_ICompositionGeometry;
++    (*iids)[2] = IID_ICompositionObject;
++    *count = 3;
++    return S_OK;
++}
++
++static HRESULT WINAPI primitive_GetRuntimeClassName( struct primitive_iface *iface, HSTRING *name )
++{
++    static const WCHAR ellipse[] = L"Windows.UI.Composition.CompositionEllipseGeometry";
++    static const WCHAR rounded[] = L"Windows.UI.Composition.CompositionRoundedRectangleGeometry";
++
++    if (!name) return E_POINTER;
++    if (impl_from_primitive( iface )->ellipse) return WindowsCreateString( ellipse, ARRAY_SIZE(ellipse) - 1, name );
++    return WindowsCreateString( rounded, ARRAY_SIZE(rounded) - 1, name );
++}
++
++static HRESULT WINAPI primitive_GetTrustLevel( struct primitive_iface *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++#define DEFINE_PRIMITIVE_VALUE(index) \
++    static HRESULT WINAPI primitive_get_##index( struct primitive_iface *iface, struct Vector2 *value ) \
++    { \
++        if (!value) return E_POINTER; \
++        *value = impl_from_primitive( iface )->values[index]; \
++        return S_OK; \
++    } \
++    static HRESULT WINAPI primitive_put_##index( struct primitive_iface *iface, struct Vector2 value ) \
++    { \
++        struct primitive_geometry *impl = impl_from_primitive( iface ); \
++        TRACE( "iface %p, value {%.8e, %.8e}.\n", iface, value.X, value.Y ); \
++        impl->values[index] = value; \
++        composition_object_changed( impl->compositor ); \
++        return S_OK; \
++    }
++DEFINE_PRIMITIVE_VALUE(0)
++DEFINE_PRIMITIVE_VALUE(1)
++DEFINE_PRIMITIVE_VALUE(2)
++#undef DEFINE_PRIMITIVE_VALUE
++
++static const struct primitive_vtbl primitive_vtbl =
++{
++    primitive_QueryInterface,
++    primitive_AddRef,
++    primitive_Release,
++    primitive_GetIids,
++    primitive_GetRuntimeClassName,
++    primitive_GetTrustLevel,
++    primitive_get_0,
++    primitive_put_0,
++    primitive_get_1,
++    primitive_put_1,
++    primitive_get_2,
++    primitive_put_2,
++};
++
++DEFINE_IINSPECTABLE( geometry, ICompositionGeometry, struct primitive_geometry, primitive_iface )
++DEFINE_IINSPECTABLE( geometry_object, ICompositionObject, struct primitive_geometry, primitive_iface )
++
++#define DEFINE_TRIM(name, field) \
++    static HRESULT WINAPI geometry_get_##name( ICompositionGeometry *iface, FLOAT *value ) \
++    { \
++        if (!value) return E_POINTER; \
++        *value = impl_from_ICompositionGeometry( iface )->field; \
++        return S_OK; \
++    } \
++    static HRESULT WINAPI geometry_put_##name( ICompositionGeometry *iface, FLOAT value ) \
++    { \
++        impl_from_ICompositionGeometry( iface )->field = value; \
++        composition_object_changed( impl_from_ICompositionGeometry( iface )->compositor ); \
++        return S_OK; \
++    }
++DEFINE_TRIM(TrimEnd, trim_end)
++DEFINE_TRIM(TrimOffset, trim_offset)
++DEFINE_TRIM(TrimStart, trim_start)
++#undef DEFINE_TRIM
++
++static const ICompositionGeometryVtbl geometry_vtbl =
++{
++    geometry_QueryInterface,
++    geometry_AddRef,
++    geometry_Release,
++    geometry_GetIids,
++    geometry_GetRuntimeClassName,
++    geometry_GetTrustLevel,
++    geometry_get_TrimEnd,
++    geometry_put_TrimEnd,
++    geometry_get_TrimOffset,
++    geometry_put_TrimOffset,
++    geometry_get_TrimStart,
++    geometry_put_TrimStart,
++};
++
++/* what a geometry's and a clip's ICompositionObject have in common */
++static HRESULT object_get_Compositor( ICompositor *compositor, ICompositor **value )
++{
++    if (!value) return E_POINTER;
++    ICompositor_AddRef( (*value = compositor) );
++    return S_OK;
++}
++
++static HRESULT object_get_Properties( ICompositionPropertySet *properties, ICompositionPropertySet **value )
++{
++    if (!value) return E_POINTER;
++    ICompositionPropertySet_AddRef( (*value = properties) );
++    return S_OK;
++}
++
++static HRESULT WINAPI object_get_Dispatcher( ICompositionObject *iface, ICoreDispatcher **value )
++{
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return S_OK;
++}
++
++static HRESULT WINAPI object_StartAnimation( ICompositionObject *iface, HSTRING name, ICompositionAnimation *animation )
++{
++    FIXME( "iface %p, name %s, animation %p: ignored.\n", iface, debugstr_hstring( name ), animation );
++    return name && animation ? S_OK : E_INVALIDARG;
++}
++
++static HRESULT WINAPI object_StopAnimation( ICompositionObject *iface, HSTRING name )
++{
++    return name ? S_OK : E_INVALIDARG;
++}
++
++static HRESULT WINAPI geometry_object_get_Compositor( ICompositionObject *iface, ICompositor **value )
++{
++    return object_get_Compositor( impl_from_ICompositionObject( iface )->compositor, value );
++}
++
++static HRESULT WINAPI geometry_object_get_Properties( ICompositionObject *iface, ICompositionPropertySet **value )
++{
++    return object_get_Properties( impl_from_ICompositionObject( iface )->properties, value );
++}
++
++static const ICompositionObjectVtbl geometry_object_vtbl =
++{
++    geometry_object_QueryInterface,
++    geometry_object_AddRef,
++    geometry_object_Release,
++    geometry_object_GetIids,
++    geometry_object_GetRuntimeClassName,
++    geometry_object_GetTrustLevel,
++    geometry_object_get_Compositor,
++    object_get_Dispatcher,
++    geometry_object_get_Properties,
++    object_StartAnimation,
++    object_StopAnimation,
++};
++
++HRESULT composition_primitive_geometry_create( ICompositor *compositor, BOOL ellipse, IInspectable **result )
++{
++    struct primitive_geometry *impl;
++    HRESULT hr;
++
++    TRACE( "compositor %p, ellipse %d, result %p.\n", compositor, ellipse, result );
++    if (!result) return E_POINTER;
++    *result = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    if (FAILED(hr = composition_property_set_create( compositor, &impl->properties )))
++    {
++        free( impl );
++        return hr;
++    }
++    impl->primitive_iface.lpVtbl = &primitive_vtbl;
++    impl->ICompositionGeometry_iface.lpVtbl = &geometry_vtbl;
++    impl->ICompositionObject_iface.lpVtbl = &geometry_object_vtbl;
++    impl->ellipse = ellipse;
++    impl->trim_end = 1.0f;
++    impl->ref = 1;
++    ICompositor_AddRef( (impl->compositor = compositor) );
++    *result = (IInspectable *)&impl->primitive_iface;
++    return S_OK;
++}
++
++/* S_FALSE if this is another kind of geometry */
++HRESULT composition_primitive_geometry_get_geometry( ICompositionGeometry *geometry,
++        ID2D1Factory *factory, ID2D1Geometry **result )
++{
++    struct primitive_geometry *impl;
++
++    *result = NULL;
++    if (geometry->lpVtbl != &geometry_vtbl) return S_FALSE;
++    impl = impl_from_ICompositionGeometry( geometry );
++    if (impl->ellipse)
++    {
++        D2D1_ELLIPSE ellipse = {{impl->values[0].X, impl->values[0].Y}, impl->values[1].X, impl->values[1].Y};
++        return ID2D1Factory_CreateEllipseGeometry( factory, &ellipse, (ID2D1EllipseGeometry **)result );
++    }
++    else
++    {
++        const struct Vector2 *radius = &impl->values[0], *offset = &impl->values[1], *size = &impl->values[2];
++        D2D1_ROUNDED_RECT rect = {{offset->X, offset->Y, offset->X + size->X, offset->Y + size->Y}, radius->X, radius->Y};
++
++        if (rect.radiusX > size->X / 2.0f) rect.radiusX = size->X / 2.0f;
++        if (rect.radiusY > size->Y / 2.0f) rect.radiusY = size->Y / 2.0f;
++        if (!(rect.radiusX > 0.0f) || !(rect.radiusY > 0.0f))
++            return ID2D1Factory_CreateRectangleGeometry( factory, &rect.rect, (ID2D1RectangleGeometry **)result );
++        return ID2D1Factory_CreateRoundedRectangleGeometry( factory, &rect, (ID2D1RoundedRectangleGeometry **)result );
++    }
++}
++
++struct geometric_clip_iface;
++struct geometric_clip_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( struct geometric_clip_iface *iface, REFIID iid, void **out );
++    ULONG (WINAPI *AddRef)( struct geometric_clip_iface *iface );
++    ULONG (WINAPI *Release)( struct geometric_clip_iface *iface );
++    HRESULT (WINAPI *GetIids)( struct geometric_clip_iface *iface, ULONG *count, IID **iids );
++    HRESULT (WINAPI *GetRuntimeClassName)( struct geometric_clip_iface *iface, HSTRING *name );
++    HRESULT (WINAPI *GetTrustLevel)( struct geometric_clip_iface *iface, TrustLevel *level );
++    HRESULT (WINAPI *get_Geometry)( struct geometric_clip_iface *iface, ICompositionGeometry **value );
++    HRESULT (WINAPI *put_Geometry)( struct geometric_clip_iface *iface, ICompositionGeometry *value );
++    HRESULT (WINAPI *get_ViewBox)( struct geometric_clip_iface *iface, ICompositionViewBox **value );
++    HRESULT (WINAPI *put_ViewBox)( struct geometric_clip_iface *iface, ICompositionViewBox *value );
++};
++struct geometric_clip_iface
++{
++    const struct geometric_clip_vtbl *lpVtbl;
++};
++
++struct geometric_clip
++{
++    struct geometric_clip_iface clip_iface;
++    ICompositionClip ICompositionClip_iface;
++    ICompositionObject object_iface;
++    ICompositor *compositor;
++    ICompositionPropertySet *properties;
++    ICompositionGeometry *geometry;
++    ICompositionViewBox *view_box;
++    LONG ref;
++};
++
++static inline struct geometric_clip *impl_from_geometric_clip( struct geometric_clip_iface *iface )
++{
++    return CONTAINING_RECORD( iface, struct geometric_clip, clip_iface );
++}
++
++static HRESULT WINAPI geometric_clip_QueryInterface( struct geometric_clip_iface *iface, REFIID iid, void **out )
++{
++    struct geometric_clip *impl = impl_from_geometric_clip( iface );
++
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &geometric_clip_iid )) *out = iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionClip )) *out = &impl->ICompositionClip_iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionObject )) *out = &impl->object_iface;
++    else return E_NOINTERFACE;  /* visuals ask for IInsetClip */
++    InterlockedIncrement( &impl->ref );
++    return S_OK;
++}
++
++static ULONG WINAPI geometric_clip_AddRef( struct geometric_clip_iface *iface )
++{
++    return InterlockedIncrement( &impl_from_geometric_clip( iface )->ref );
++}
++
++static ULONG WINAPI geometric_clip_Release( struct geometric_clip_iface *iface )
++{
++    struct geometric_clip *impl = impl_from_geometric_clip( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        if (impl->geometry) ICompositionGeometry_Release( impl->geometry );
++        if (impl->view_box) ICompositionViewBox_Release( impl->view_box );
++        ICompositionPropertySet_Release( impl->properties );
++        ICompositor_Release( impl->compositor );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI geometric_clip_GetIids( struct geometric_clip_iface *iface, ULONG *count, IID **iids )
++{
++    if (!count || !iids) return E_POINTER;
++    *count = 0;
++    if (!(*iids = CoTaskMemAlloc( 3 * sizeof(**iids) ))) return E_OUTOFMEMORY;
++    (*iids)[0] = geometric_clip_iid;
++    (*iids)[1] = IID_ICompositionClip;
++    (*iids)[2] = IID_ICompositionObject;
++    *count = 3;
++    return S_OK;
++}
++
++static HRESULT WINAPI geometric_clip_GetRuntimeClassName( struct geometric_clip_iface *iface, HSTRING *name )
++{
++    static const WCHAR class_name[] = L"Windows.UI.Composition.CompositionGeometricClip";
++
++    if (!name) return E_POINTER;
++    return WindowsCreateString( class_name, ARRAY_SIZE(class_name) - 1, name );
++}
++
++static HRESULT WINAPI geometric_clip_GetTrustLevel( struct geometric_clip_iface *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI geometric_clip_get_Geometry( struct geometric_clip_iface *iface, ICompositionGeometry **value )
++{
++    if (!value) return E_POINTER;
++    if ((*value = impl_from_geometric_clip( iface )->geometry)) ICompositionGeometry_AddRef( *value );
++    return S_OK;
++}
++
++static HRESULT WINAPI geometric_clip_put_Geometry( struct geometric_clip_iface *iface, ICompositionGeometry *value )
++{
++    struct geometric_clip *impl = impl_from_geometric_clip( iface );
++    ICompositionGeometry *previous = impl->geometry;
++
++    if (value) ICompositionGeometry_AddRef( value );
++    impl->geometry = value;
++    if (previous) ICompositionGeometry_Release( previous );
++    composition_object_changed( impl->compositor );
++    return S_OK;
++}
++
++static HRESULT WINAPI geometric_clip_get_ViewBox( struct geometric_clip_iface *iface, ICompositionViewBox **value )
++{
++    if (!value) return E_POINTER;
++    if ((*value = impl_from_geometric_clip( iface )->view_box)) ICompositionViewBox_AddRef( *value );
++    return S_OK;
++}
++
++static HRESULT WINAPI geometric_clip_put_ViewBox( struct geometric_clip_iface *iface, ICompositionViewBox *value )
++{
++    struct geometric_clip *impl = impl_from_geometric_clip( iface );
++    ICompositionViewBox *previous = impl->view_box;
++
++    if (value) FIXME( "the view box is not applied.\n" );
++    if (value) ICompositionViewBox_AddRef( value );
++    impl->view_box = value;
++    if (previous) ICompositionViewBox_Release( previous );
++    return S_OK;
++}
++
++static const struct geometric_clip_vtbl geometric_clip_vtbl =
++{
++    geometric_clip_QueryInterface,
++    geometric_clip_AddRef,
++    geometric_clip_Release,
++    geometric_clip_GetIids,
++    geometric_clip_GetRuntimeClassName,
++    geometric_clip_GetTrustLevel,
++    geometric_clip_get_Geometry,
++    geometric_clip_put_Geometry,
++    geometric_clip_get_ViewBox,
++    geometric_clip_put_ViewBox,
++};
++
++DEFINE_IINSPECTABLE( clip, ICompositionClip, struct geometric_clip, clip_iface )
++DEFINE_IINSPECTABLE_( clip_object, ICompositionObject, struct geometric_clip, clip_from_ICompositionObject,
++        object_iface, &impl->clip_iface )
++
++static const ICompositionClipVtbl clip_vtbl =
++{
++    clip_QueryInterface,
++    clip_AddRef,
++    clip_Release,
++    clip_GetIids,
++    clip_GetRuntimeClassName,
++    clip_GetTrustLevel,
++};
++
++static HRESULT WINAPI clip_object_get_Compositor( ICompositionObject *iface, ICompositor **value )
++{
++    return object_get_Compositor( clip_from_ICompositionObject( iface )->compositor, value );
++}
++
++static HRESULT WINAPI clip_object_get_Properties( ICompositionObject *iface, ICompositionPropertySet **value )
++{
++    return object_get_Properties( clip_from_ICompositionObject( iface )->properties, value );
++}
++
++static const ICompositionObjectVtbl clip_object_vtbl =
++{
++    clip_object_QueryInterface,
++    clip_object_AddRef,
++    clip_object_Release,
++    clip_object_GetIids,
++    clip_object_GetRuntimeClassName,
++    clip_object_GetTrustLevel,
++    clip_object_get_Compositor,
++    object_get_Dispatcher,
++    clip_object_get_Properties,
++    object_StartAnimation,
++    object_StopAnimation,
++};
++
++HRESULT composition_geometric_clip_create( ICompositor *compositor, IInspectable *geometry, IInspectable **result )
++{
++    ICompositionGeometry *value = NULL;
++    struct geometric_clip *impl;
++    HRESULT hr;
++
++    TRACE( "compositor %p, geometry %p, result %p.\n", compositor, geometry, result );
++    if (!result) return E_POINTER;
++    *result = NULL;
++    if (geometry && FAILED(hr = IInspectable_QueryInterface( geometry, &IID_ICompositionGeometry, (void **)&value )))
++        return hr;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) hr = E_OUTOFMEMORY;
++    else hr = composition_property_set_create( compositor, &impl->properties );
++    if (FAILED(hr))
++    {
++        if (value) ICompositionGeometry_Release( value );
++        free( impl );
++        return hr;
++    }
++    impl->clip_iface.lpVtbl = &geometric_clip_vtbl;
++    impl->ICompositionClip_iface.lpVtbl = &clip_vtbl;
++    impl->object_iface.lpVtbl = &clip_object_vtbl;
++    impl->geometry = value;
++    impl->ref = 1;
++    ICompositor_AddRef( (impl->compositor = compositor) );
++    *result = (IInspectable *)&impl->clip_iface;
++    return S_OK;
++}
++
++/* S_FALSE if this is another kind of clip or has no geometry */
++HRESULT composition_geometric_clip_get_geometry( ICompositionClip *clip, ID2D1Factory *factory, ID2D1Geometry **result )
++{
++    struct geometric_clip *impl;
++
++    *result = NULL;
++    if (clip->lpVtbl != &clip_vtbl) return S_FALSE;
++    impl = impl_from_ICompositionClip( clip );
++    if (!impl->geometry) return S_FALSE;
++    return composition_path_geometry_get_geometry( impl->geometry, factory, result );
++}
+diff --git a/dlls/windows.ui/composition_path.c b/dlls/windows.ui/composition_path.c
+index 29d3977..d00eff1 100644
+--- a/dlls/windows.ui/composition_path.c
++++ b/dlls/windows.ui/composition_path.c
+@@ -634,6 +634,7 @@ HRESULT composition_path_geometry_get_geometry( ICompositionGeometry *geometry,
+ 
+     if (!result) return E_POINTER;
+     *result = NULL;
++    if ((hr = composition_primitive_geometry_get_geometry( geometry, factory, result )) != S_FALSE) return hr;
+     hr = ICompositionGeometry_QueryInterface( geometry, &IID_ICompositionPathGeometry, (void **)&path_geometry );
+     if (FAILED(hr)) return hr;
+     hr = ICompositionPathGeometry_get_Path( path_geometry, &path );
+diff --git a/dlls/windows.ui/private.h b/dlls/windows.ui/private.h
+index fca00b8..df0f301 100644
+--- a/dlls/windows.ui/private.h
++++ b/dlls/windows.ui/private.h
+@@ -74,6 +74,12 @@ struct ID2D1Factory;
+ struct ID2D1Geometry;
+ HRESULT composition_path_geometry_get_geometry( ICompositionGeometry *geometry,
+         struct ID2D1Factory *factory, struct ID2D1Geometry **result );
++HRESULT composition_primitive_geometry_create( ICompositor *compositor, BOOL ellipse, IInspectable **result );
++HRESULT composition_primitive_geometry_get_geometry( ICompositionGeometry *geometry,
++        struct ID2D1Factory *factory, struct ID2D1Geometry **result );
++HRESULT composition_geometric_clip_create( ICompositor *compositor, IInspectable *geometry, IInspectable **result );
++HRESULT composition_geometric_clip_get_geometry( ICompositionClip *clip,
++        struct ID2D1Factory *factory, struct ID2D1Geometry **result );
+ HRESULT composition_dash_collection_create( ICompositor *compositor, IVector_FLOAT **result );
+ HRESULT composition_shape_collection_create( ICompositor *compositor, IVector_CompositionShape **result );
+ HRESULT composition_sprite_shape_create( ICompositor *compositor, ICompositionGeometry *geometry,

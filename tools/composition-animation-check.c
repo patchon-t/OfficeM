@@ -58,6 +58,16 @@ struct key_frame_animation_iface
 static const GUID key_frame_animation_iid =
     {0x126e7f22,0x3ae9,0x4540,{0x9a,0x8a,0xde,0xae,0x8a,0x4a,0x4a,0x84}};
 
+/* Any WinRT interface by method index, for the ones Office uses that are not in Wine's headers. The first
+ * method after IInspectable is 6. */
+#define CALL(iface, index, type) ((HRESULT (WINAPI *)type)(*(void ***)(iface))[index])
+static const GUID compositor2_iid = {0x735081dc,0x5e24,0x45da,{0xa3,0x8f,0xe3,0x2c,0xc3,0x49,0xa9,0xa0}};
+static const GUID compositor5_iid = {0x48ea31ad,0x7fcd,0x4076,{0xa7,0x9c,0x90,0xcc,0x4b,0x85,0x2c,0x9b}};
+static const GUID compositor6_iid = {0x7a38b2bd,0xcec8,0x4eeb,{0x83,0x0f,0xd8,0xd0,0x7a,0xed,0xeb,0xc3}};
+static const GUID sprite_visual2_iid = {0x588c9664,0x997a,0x4850,{0x91,0xfe,0x53,0xcb,0x58,0xf8,0x1c,0xe9}};
+static const GUID shadow_iid = {0x329e52e2,0x4335,0x49cc,{0xb1,0x4a,0x37,0x78,0x2d,0x10,0xf0,0xc4}};
+static const GUID drop_shadow2_iid = {0x6c4218bc,0x15b9,0x4c2d,{0x8d,0x4a,0x07,0x67,0xdf,0x11,0x97,0x7a}};
+
 static int failures;
 #define CHECK(cond, ...) do { printf( "%s ", (cond) ? "PASS" : "FAIL" ); printf( __VA_ARGS__ ); \
         printf( "\n" ); fflush( stdout ); if (!(cond)) ++failures; } while (0)
@@ -134,6 +144,75 @@ static ITypedEventHandler_IInspectable_CompositionBatchCompletedEventArgsVtbl ha
 };
 static ITypedEventHandler_IInspectable_CompositionBatchCompletedEventArgs handler = {&handler_vtbl};
 
+/* the calls Office makes for a shadow and for a rounded or round visual */
+static int shadow_and_clip( ICompositor *compositor, ICompositorController *controller, ISpriteVisual *sprite,
+                            IVisual *visual )
+{
+    struct Vector2 radius = {40.0f, 40.0f}, zero = {0.0f, 0.0f}, size = {100.0f, 100.0f}, center = {50.0f, 50.0f};
+    struct Vector3 shift = {100.0f, 0.0f, 0.0f}, down = {0.0f, 0.0f, 0.0f};
+    IInspectable *compositor2, *compositor5, *compositor6, *drop, *drop2, *shadow, *sprite2, *geometry, *clip;
+    Color black = {255, 0, 0, 0};
+    int near_edge, middle, far_away, corner, inside, edge;
+    ICompositionClip *base;
+
+    MUST( IVisual_put_Offset( visual, shift ) );
+    MUST( ICompositor_QueryInterface( compositor, &compositor2_iid, (void **)&compositor2 ) );
+    MUST( CALL( compositor2, 10, (void *, IInspectable **) )( compositor2, &drop ) );
+    MUST( ISpriteVisual_QueryInterface( sprite, &sprite_visual2_iid, (void **)&sprite2 ) );
+    MUST( IInspectable_QueryInterface( drop, &shadow_iid, (void **)&shadow ) );
+    MUST( CALL( sprite2, 7, (void *, void *) )( sprite2, shadow ) );
+    MUST( CALL( drop, 15, (void *, FLOAT) )( drop, 1.0f ) );
+    MUST( CALL( drop, 7, (void *, FLOAT) )( drop, 20.0f ) );
+    MUST( CALL( drop, 9, (void *, Color) )( drop, black ) );
+    MUST( CALL( drop, 13, (void *, struct Vector3) )( drop, down ) );
+    MUST( IInspectable_QueryInterface( drop, &drop_shadow2_iid, (void **)&drop2 ) );
+    MUST( CALL( drop2, 7, (void *, int) )( drop2, 0 ) );
+    MUST( ICompositorController_Commit( controller ) );
+    pump( 300 );
+    near_edge = redness( 97, 50 );
+    middle = redness( 90, 50 );
+    far_away = redness( 60, 50 );
+    CHECK( near_edge > middle && middle > 10 && near_edge < 200 && !far_away && redness( 150, 50 ) > 250,
+           "shadow fades from the edge: %d, %d, %d", near_edge, middle, far_away );
+    MUST( CALL( sprite2, 7, (void *, void *) )( sprite2, NULL ) );
+
+    /* rounded rectangle, then ellipse */
+    MUST( ICompositor_QueryInterface( compositor, &compositor5_iid, (void **)&compositor5 ) );
+    MUST( ICompositor_QueryInterface( compositor, &compositor6_iid, (void **)&compositor6 ) );
+    MUST( CALL( compositor5, 20, (void *, IInspectable **) )( compositor5, &geometry ) );
+    MUST( CALL( geometry, 9, (void *, struct Vector2) )( geometry, zero ) );
+    MUST( CALL( geometry, 11, (void *, struct Vector2) )( geometry, size ) );
+    MUST( CALL( geometry, 7, (void *, struct Vector2) )( geometry, radius ) );
+    MUST( CALL( compositor6, 7, (void *, void *, IInspectable **) )( compositor6, geometry, &clip ) );
+    MUST( IInspectable_QueryInterface( clip, &IID_ICompositionClip, (void **)&base ) );
+    MUST( IVisual_put_Clip( visual, base ) );
+    MUST( ICompositorController_Commit( controller ) );
+    pump( 300 );
+    corner = redness( 104, 4 );
+    inside = redness( 150, 50 );
+    edge = redness( 150, 3 );
+    CHECK( !corner && inside > 250 && edge > 250, "rounded clip: corner %d, middle %d, top edge %d", corner, inside, edge );
+
+    MUST( CALL( compositor5, 14, (void *, IInspectable **) )( compositor5, &geometry ) );
+    MUST( CALL( geometry, 7, (void *, struct Vector2) )( geometry, center ) );
+    MUST( CALL( geometry, 9, (void *, struct Vector2) )( geometry, radius ) );
+    MUST( CALL( compositor6, 7, (void *, void *, IInspectable **) )( compositor6, geometry, &clip ) );
+    MUST( IInspectable_QueryInterface( clip, &IID_ICompositionClip, (void **)&base ) );
+    MUST( IVisual_put_Clip( visual, base ) );
+    MUST( ICompositorController_Commit( controller ) );
+    pump( 300 );
+    corner = redness( 118, 18 );
+    inside = redness( 150, 50 );
+    edge = redness( 150, 5 );
+    CHECK( !corner && inside > 250 && !edge, "ellipse clip: corner %d, middle %d, above it %d", corner, inside, edge );
+    MUST( IVisual_put_Clip( visual, NULL ) );
+    shift.X = 0.0f;
+    MUST( IVisual_put_Offset( visual, shift ) );
+    MUST( ICompositorController_Commit( controller ) );
+    pump( 200 );
+    return 0;
+}
+
 int main(void)
 {
     static const TimeSpan second = {10000000};
@@ -209,6 +288,8 @@ int main(void)
     value = redness( 50, 50 );
     CHECK( value > 250, "the square is on screen, redness %d", value );
     if (value <= 250) return 1;
+
+    if (shadow_and_clip( compositor, controller, sprite, visual )) return 1;
 
     MUST( ICompositor_CreateLinearEasingFunction( compositor, &linear ) );
     MUST( ILinearEasingFunction_QueryInterface( linear, &IID_ICompositionEasingFunction, (void **)&easing ) );
