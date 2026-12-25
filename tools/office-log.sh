@@ -6,7 +6,7 @@
 #   (ไม่ใส่โหมด)   เปิดโปรแกรมและเก็บ log จนกว่าโปรแกรมจะปิด
 #   --hooks       เหมือนกัน แต่บันทึกการแก้โค้ดในหน่วยความจำด้วย (หาบั๊ก App-V)
 #   --quiet       บันทึกน้อยที่สุด ใกล้การใช้งานจริงที่สุด
-#   --csi         บันทึกการเรียก API จาก csi.dll (ตั้ง RelayFromInclude ก่อน ดู docs/csi-crash.md)
+#   --csi         บันทึกการเรียก API จาก csi.dll (ตั้ง RelayFromInclude ใน registry ให้ แล้วเอาออกตอนจบ)
 #   --msi         บันทึกการถามที่อยู่ไฟล์ของ Office ผ่าน msi.dll (หาบั๊ก 0x1e2634db ของ Excel)
 #   --hang        ตอนค้างหรือจอดำ: เก็บ backtrace ทุกเธรด ก่อนกดปิดหน้าต่าง
 #
@@ -78,6 +78,17 @@ print(dbg(\"--file\", \"Z:\" + path.replace(\"/\", chr(92)), \"0x\" + word[1], l
 " "$p" "$wine" "$exe"' "$launcher" "$app" 2>&1 | tee "$out" | grep -E 'threads$|ไม่พบ' || true
   echo "backtrace: $out"
   exit 0
+fi
+
+relay_only() { # add หรือ del: จำกัด +relay ให้เหลือ csi.dll ไม่งั้น log ใหญ่และโปรแกรมช้ามาก
+  local data=
+  [ "$1" = add ] && data='-d csi.dll -t REG_SZ'
+  OFFICE_TEST="bottles-cli reg $1 -b $bottle -k 'HKEY_CURRENT_USER\\Software\\Wine\\Debug' -v RelayFromInclude $data" \
+    "$launcher" "$app" > /dev/null 2>&1
+}
+if [ "$mode" = --csi ]; then
+  relay_only add || { echo "ตั้ง RelayFromInclude ไม่ได้ ปิด Office และ Bottles แล้วลองใหม่" >&2; exit 1; }
+  trap 'relay_only del || echo "เอา RelayFromInclude ออกไม่ได้ ดู docs/csi-crash.md" >&2' EXIT
 fi
 
 log=$dir/$app-$stamp.log

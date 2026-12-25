@@ -8,6 +8,9 @@
 - เกิดตอนเปิดเอกสารจาก OneDrive และอีกครั้งราว 25 วินาทีหลังเปิด Word
 - Excel โหลด `csi.dll` ได้โดยไม่แครช
 - รอบ 25 ธ.ค. กับ runner ใหม่ Word ปิดเองโดยไม่ได้โหลด `csi.dll` เป็นคนละปัญหา ดู [word-crash.md](word-crash.md)
+- เกิดอีกกับ `oow-fix` (25 ธ.ค. 13:25 น.) ราว 31 วินาทีหลังเปิด Word ที่จุดเดิม `csi.dll+0x3b63b4` คราวนี้ได้ backtrace เต็ม
+- Word เรียก `IStream::Stat` (vtable ช่อง 12, บัฟเฟอร์ 0x50 ไบต์, `STATFLAG_NONAME`) กับ stream ของ `csi.dll`
+  ที่ส่งต่อให้ stream ข้างใน (`this+0x38`) แต่ข้างในเป็น NULL แปลว่า `csi.dll` เปิด stream ตัวจริงไม่สำเร็จหรือปล่อยไปก่อน ยังไม่รู้ว่าเพราะอะไร
 - `csi.dll` เป็นไฟล์ของ Microsoft เราไม่แก้ไฟล์นี้ ต้องหาว่า Wine ตอบ API ตัวไหนผิด
 
 ## สิ่งที่ตรวจในซอร์สแล้ว
@@ -33,23 +36,18 @@
 tools/office-log.sh word
 ```
 
-2. ถ้าแครชใน `csi.dll` จึงเก็บการเรียก API จำกัดให้เหลือเฉพาะ `csi.dll` (ไม่งั้น log ใหญ่และ Word ช้ามาก):
-
-```bash
-flatpak run --command=bottles-cli com.usebottles.bottles reg add -b office -k 'HKEY_CURRENT_USER\Software\Wine\Debug' -v RelayFromInclude -d csi.dll -t REG_SZ
-```
+2. ถ้าแครชใน `csi.dll` จึงเก็บการเรียก API จากไฟล์นั้น ปิด Office และ Bottles ก่อน:
 
 ```bash
 tools/office-log.sh word --csi
 ```
 
-3. เอาค่าออกเมื่อเสร็จ:
+สคริปต์ตั้ง `RelayFromInclude=csi.dll` ใน `HKEY_CURRENT_USER\Software\Wine\Debug` ของ bottle ให้ ไม่งั้น log ใหญ่และ Word ช้ามาก
+แล้วเอาออกเมื่อ Word ปิด ถ้าเอาออกไม่ได้ ให้ลบเอง:
 
 ```bash
 flatpak run --command=bottles-cli com.usebottles.bottles reg del -b office -k 'HKEY_CURRENT_USER\Software\Wine\Debug' -v RelayFromInclude
 ```
-
-ปิด Word และ Bottles ก่อนรันคำสั่ง `reg` ทุกครั้ง
 
 log และไฟล์สรุปอยู่ใน `~/office-logs` สรุปบอก exception ตามเวลา ผลของ winedbg ช่วงที่เงียบ และ API ล่าสุดที่คืน 0 หรือ error
 โดยตัดข้อความ พาธ และ URL ออก **อย่าส่งหรือ commit log ต้นฉบับ** เพราะอาจมีอีเมล ชื่อไฟล์ และ token อ่านไฟล์สรุปก่อนส่งด้วย

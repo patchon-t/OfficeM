@@ -72,7 +72,7 @@
 | 3 | launcher | **ใช้ไม่ได้** ปิดเองหลัง 23 วินาที ไม่ได้เก็บ log |
 | 4 | เรียก WINWORD.EXE ตรง | เปิดใน Safe Mode เกิน 5 นาทีแล้วค้าง |
 
-ดู [word-crash.md](word-crash.md) `oow-fix` จาก [รอบ 51734915194](https://github.com/patchon-t/OfficeM/actions/runs/51734915194) ลองกับ PowerPoint และ Excel แล้วอย่างละ 1 รอบ (ตารางบนสุด) ยังไม่ได้ลองกับ Word ส่วน `oow-bringup` และ `oow-anim` **ยังไม่ทดสอบกับ Office**
+ดู [word-crash.md](word-crash.md) `oow-fix` จาก [รอบ 51734915194](https://github.com/patchon-t/OfficeM/actions/runs/51734915194) ลองกับ PowerPoint และ Excel แล้วอย่างละ 1 รอบ (ตารางบนสุด) ส่วน `oow-bringup` และ `oow-anim` **ยังไม่ทดสอบกับ Office**
 
 ### Xvfb
 
