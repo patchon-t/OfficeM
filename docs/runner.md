@@ -10,7 +10,8 @@ office-bringup รายงานว่า Word ใช้ได้กับ Wine
 
 ## 1. เตรียม
 
-ดาวน์โหลด artifact `office-on-wine` จากหน้า Actions ของ repo (ต้องล็อกอิน GitHub) แล้วแตกไฟล์ zip
+ดาวน์โหลด artifact `office-on-wine` จาก[รอบที่เทสต์ผ่าน](https://github.com/patchon-t/OfficeM/actions/runs/51714482073) หรือรอบใหม่กว่าในหน้า Actions
+ที่ผ่านทุกขั้น (ต้องล็อกอิน GitHub, artifact หมดอายุใน 90 วัน) แล้วแตกไฟล์ zip ใช้ที่ว่างรวมราว 2.5 GB
 ให้วางบนไดรฟ์ Linux จากนั้นตรวจและแตก `tar.zst`:
 
 ```bash
