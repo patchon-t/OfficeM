@@ -71,7 +71,7 @@ check "msi component with empty product" '^msi component ok' "0007" "$wine" "$tm
 if [ -d /usr/include/vulkan ] && compgen -G '/usr/share/vulkan/icd.d/lvp_icd*.json' > /dev/null; then
   mkdir -p "$tmp/inc" && cp -r /usr/include/vulkan /usr/include/vk_video "$tmp/inc/"
   build -w -I"$tmp/inc" -o "$tmp/late.exe" "$here/late-present-check.c" -luser32 -lgdi32
-  gcc -shared -fPIC -w -o "$tmp/late.so" "$here/late-present.c" -ldl -lpthread || exit 1
+  gcc -std=gnu17 -shared -fPIC -w -o "$tmp/late.so" "$here/late-present.c" -ldl -lpthread || exit 1
   check "present without delay" '^late present ok' "" "$wine" "$tmp/late.exe" 3
   check "present that arrives late" '^late present ok' "0008" \
     env LD_PRELOAD="$tmp/late.so" SLOW_MS=20 "$wine" "$tmp/late.exe" 3
