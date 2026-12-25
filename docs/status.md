@@ -53,8 +53,8 @@
 
 | แอป | ผล |
 |---|---|
-| Excel | ยังไม่ทดสอบ |
-| PowerPoint | ยังไม่ทดสอบ |
+| Excel | **ใช้ไม่ได้** ปิดเองหลังวาดหน้าต่าง ดู [excel-powerpoint.md](excel-powerpoint.md) |
+| PowerPoint | **ใช้ไม่ได้** ปิดเองตอนเปิด ดู [excel-powerpoint.md](excel-powerpoint.md) |
 | Outlook | ยังไม่ทดสอบ |
 | OneNote | ยังไม่ทดสอบ |
 
