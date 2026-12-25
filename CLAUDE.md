@@ -70,7 +70,7 @@
 - สถานะไลเซนส์ (Personal) หลังล็อกอิน
 - สาเหตุที่ Word แครชใน `csi.dll` (`docs/csi-crash.md`)
 - แพตช์ 0006 แก้แครช App-V ของ Word และ PowerPoint จริงหรือไม่ และ Word ค้างรออะไร (`docs/word-crash.md`)
-- ทำไม Excel โหลดข้อความ UI ไม่ได้แล้วปิดเอง (`docs/excel-powerpoint.md`)
+- ทำไม Excel หา `ExcelCopilot.js` ไม่เจอแล้วปิดเอง (`docs/excel-powerpoint.md`)
 
 ## แบ่งงาน
 

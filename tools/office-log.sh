@@ -7,6 +7,7 @@
 #   --hooks       เหมือนกัน แต่บันทึกการแก้โค้ดในหน่วยความจำด้วย (หาบั๊ก App-V)
 #   --quiet       บันทึกน้อยที่สุด ใกล้การใช้งานจริงที่สุด
 #   --csi         บันทึกการเรียก API จาก csi.dll (ตั้ง RelayFromInclude ก่อน ดู docs/csi-crash.md)
+#   --msi         บันทึกการถามที่อยู่ไฟล์ของ Office ผ่าน msi.dll (หาบั๊ก 0x1e2634db ของ Excel)
 #   --hang        ตอนค้างหรือจอดำ: เก็บ backtrace ทุกเธรด ก่อนกดปิดหน้าต่าง
 #
 # ใช้คำสั่งและ environment เดียวกับ bottles-cli ของ launcher เปลี่ยนเฉพาะ WINEDEBUG
@@ -23,7 +24,7 @@ case "$app" in
   word) program="Microsoft Word" exe=WINWORD.EXE ;;
   excel) program="Microsoft Excel" exe=EXCEL.EXE ;;
   powerpoint) program="Microsoft PowerPoint" exe=POWERPNT.EXE ;;
-  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,11p' "$0" >&2; exit 2 ;;
 esac
 bottle=office
 max_mb=600
@@ -36,8 +37,9 @@ case "$mode" in
   --hooks) channels=$base,+seh,+loaddll,+virtual ;;
   --quiet) channels=$base ;;
   --csi) channels=$base,+seh,+loaddll,+relay ;;
+  --msi) channels=$base,+msi,+file,+seh ;;
   --hang) channels= ;;
-  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,11p' "$0" >&2; exit 2 ;;
 esac
 [ -x "$launcher" ] || { echo "ไม่พบ $launcher (อยู่ใน branch personal-plan)" >&2; exit 1; }
 umask 077
