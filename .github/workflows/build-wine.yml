@@ -32,8 +32,8 @@ jobs:
         include:
           - package: oow-bringup    # office-bringup ล้วน
             patches: ""
-          - package: oow-anim       # เฉพาะแอนิเมชัน เหมือน runner รอบ 51714482073
-            patches: "0001"
+          - package: oow-full       # ทุกแพตช์รวมแอนิเมชัน 0001 ซึ่งมีผลเฉพาะแอปที่เปิด Windows.UI.Composition
+            patches: "0001 0002 0003 0004 0005 0006 0007 0008"
           - package: oow-fix        # แก้แครช App-V, Excel หาไฟล์ไม่เจอ, Word ปิดเอง, หน้าต่างลูกหายหรือดำ ไม่มีแอนิเมชัน
             patches: "0002 0003 0004 0005 0006 0007 0008"
     runs-on: ubuntu-latest
