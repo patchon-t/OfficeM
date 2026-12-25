@@ -3,7 +3,7 @@
 
     tools/crash-summary.py LOG [--lines 60] [--module csi] [--gap 30]
 
-เก็บ log ด้วย tools/word-log.sh (docs/csi-crash.md) หรือ WINEDEBUG=+timestamp,+pid,+tid,+seh,+loaddll
+เก็บ log ด้วย tools/office-log.sh (docs/csi-crash.md) หรือ WINEDEBUG=+timestamp,+pid,+tid,+seh,+loaddll
 
 แสดง exception แยกตามเธรดและตำแหน่ง ผลของ winedbg ช่วงที่ log เงียบ การเรียก API ที่คืน 0 หรือ error
 และสิ่งที่ Wine ไม่มี บรรทัดที่วนซ้ำบนเธรดเดียวกันถูกยุบเป็นบรรทัดเดียวพร้อมจำนวนครั้ง (xN)
