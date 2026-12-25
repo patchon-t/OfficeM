@@ -80,15 +80,21 @@ print(dbg(\"--file\", \"Z:\" + path.replace(\"/\", chr(92)), \"0x\" + word[1], l
   exit 0
 fi
 
-relay_only() { # add หรือ del: จำกัด +relay ให้เหลือ csi.dll ไม่งั้น log ใหญ่และโปรแกรมช้ามาก
-  local data=
-  [ "$1" = add ] && data='-d csi.dll -t REG_SZ'
-  OFFICE_TEST="bottles-cli reg $1 -b $bottle -k 'HKEY_CURRENT_USER\\Software\\Wine\\Debug' -v RelayFromInclude $data" \
+# จำกัด +relay ให้เหลือ csi.dll ไม่งั้น log ใหญ่มากและ Office ช้าจนบริการ Click-to-Run เริ่มไม่ทัน (0x426)
+# RelayFromExclude ที่ Wine ตั้งมาแต่แรกมีผลเหนือ RelayFromInclude จึงต้องเอาออกชั่วคราว
+relay_excluded='winex11.drv;winemac.drv;user32;gdi32;advapi32;kernel32'
+relay_reg() {
+  OFFICE_TEST="bottles-cli reg $1 -b $bottle -k 'HKEY_CURRENT_USER\\Software\\Wine\\Debug' -v $2 ${3:+-d '$3' -t REG_SZ}" \
     "$launcher" "$app" > /dev/null 2>&1
 }
+relay_restore() {
+  if relay_reg del RelayFromInclude && relay_reg add RelayFromExclude "$relay_excluded"; then return; fi
+  echo "คืนค่า registry ไม่สำเร็จ ดู docs/csi-crash.md" >&2
+}
 if [ "$mode" = --csi ]; then
-  relay_only add || { echo "ตั้ง RelayFromInclude ไม่ได้ ปิด Office และ Bottles แล้วลองใหม่" >&2; exit 1; }
-  trap 'relay_only del || echo "เอา RelayFromInclude ออกไม่ได้ ดู docs/csi-crash.md" >&2' EXIT
+  trap relay_restore EXIT
+  relay_reg add RelayFromInclude csi.dll && relay_reg del RelayFromExclude ||
+    { echo "ตั้งค่า registry ไม่ได้ ปิด Office และ Bottles แล้วลองใหม่" >&2; exit 1; }
 fi
 
 log=$dir/$app-$stamp.log
@@ -113,6 +119,9 @@ runpy.run_path(cli, run_name=\"__main__\")
 
 grep -aqE '^ *[0-9]+\.[0-9]+:[0-9a-f]{4}:' "$log" ||
   echo "เตือน: ไม่มีเวลาและเลข process ใน log แปลว่า WINEDEBUG ไม่ถูกใช้" >&2
+if [ "$mode" = --csi ] && head -c 200M "$log" | grep -aqE 'relay:load_list L"RelayFromExclude"'; then
+  echo "เตือน: ตัวจำกัด log ไม่ทำงาน ผลรอบนี้ใช้ไม่ได้" >&2
+fi
 if grep -aq 'safe mode' "$log"; then
   echo "$program ถามเรื่อง Safe Mode รอบนี้: จดไว้ว่าตอบอะไร"
 fi

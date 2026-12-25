@@ -42,11 +42,17 @@ tools/office-log.sh word
 tools/office-log.sh word --csi
 ```
 
-สคริปต์ตั้ง `RelayFromInclude=csi.dll` ใน `HKEY_CURRENT_USER\Software\Wine\Debug` ของ bottle ให้ ไม่งั้น log ใหญ่และ Word ช้ามาก
-แล้วเอาออกเมื่อ Word ปิด ถ้าเอาออกไม่ได้ ให้ลบเอง:
+ใน `HKEY_CURRENT_USER\Software\Wine\Debug` ของ bottle สคริปต์ตั้ง `RelayFromInclude=csi.dll` และเอา `RelayFromExclude` ออก
+เพราะค่าหลังมีผลเหนือกว่า ถ้าไม่เอาออก Wine บันทึกทุกโปรแกรม log เต็ม 600 MB ใน 16 วินาที และ Office ขึ้น
+"Something went wrong" `0x426-0x0` เพราะบริการ Click-to-Run เริ่มไม่ทัน (เจอ 25 ธ.ค. 13:29 น.)
+เมื่อ Word ปิด สคริปต์คืนค่าทั้งสอง ถ้าคืนไม่ได้ ให้ปิด Office แล้วคืนเอง:
 
 ```bash
 flatpak run --command=bottles-cli com.usebottles.bottles reg del -b office -k 'HKEY_CURRENT_USER\Software\Wine\Debug' -v RelayFromInclude
+```
+
+```bash
+flatpak run --command=bottles-cli com.usebottles.bottles reg add -b office -k 'HKEY_CURRENT_USER\Software\Wine\Debug' -v RelayFromExclude -d 'winex11.drv;winemac.drv;user32;gdi32;advapi32;kernel32' -t REG_SZ
 ```
 
 log และไฟล์สรุปอยู่ใน `~/office-logs` สรุปบอก exception ตามเวลา ผลของ winedbg ช่วงที่เงียบ และ API ล่าสุดที่คืน 0 หรือ error
