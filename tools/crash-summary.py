@@ -15,7 +15,7 @@ import collections
 import re
 import sys
 
-PREFIX = re.compile(r"(?:(\d+\.\d+):)?((?:[0-9a-f]{4,8}:){1,2})")
+PREFIX = re.compile(r" *(?:(\d+\.\d+):)?((?:[0-9a-f]{4,8}:){1,2})")
 EXCEPTION = re.compile(r"(?:dispatch_exception|handle_syscall_fault) code=([0-9a-f]+)\b.*?addr=(\S+)")
 RETURN = re.compile(r"Ret\s+(\S+?)\(\) retval=([0-9a-f]+)")
 GAP = re.compile(r"unimplemented|No implementation for|not found in|could not load|"

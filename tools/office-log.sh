@@ -98,7 +98,7 @@ sys.path[0] = os.path.dirname(cli)
 runpy.run_path(cli, run_name=\"__main__\")
 '" "$launcher" "$app" 2>&1 | { head -c "${max_mb}M" > "$log"; cat > /dev/null; } || true
 
-grep -qE '^[0-9]+\.[0-9]+:[0-9a-f]{4}:' "$log" ||
+grep -aqE '^ *[0-9]+\.[0-9]+:[0-9a-f]{4}:' "$log" ||
   echo "เตือน: ไม่มีเวลาและเลข process ใน log แปลว่า WINEDEBUG ไม่ถูกใช้" >&2
 if grep -aq 'safe mode' "$log"; then
   echo "$program ถามเรื่อง Safe Mode รอบนี้: จดไว้ว่าตอบอะไร"

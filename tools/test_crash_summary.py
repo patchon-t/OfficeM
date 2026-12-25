@@ -10,7 +10,9 @@ import time
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("crash-summary.py")
-START = r"""100.000:0020:0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FFFFFBE0000: builtin
+START = r""" 99.000:0020:01f8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winhttp.dll" at 0000000000010000: builtin
+ 99.500:0020:0300:trace:seh:dispatch_exception code=c0000094 (EXCEPTION_INT_DIVIDE_BY_ZERO) flags=0 addr=0000000000010010
+100.000:0020:0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FFFFFBE0000: builtin
 100.100:0020:01f8:warn:seh:dispatch_exception backtrace: --- Exception 0xc0000005.
 100.100:0020:01f8:trace:seh:dispatch_exception code=c0000005 (EXCEPTION_ACCESS_VIOLATION) flags=0 addr=0000000000000000
 100.100:0020:01f8:warn:seh:virtual_unwind backtrace: 00006FFFFCB88EA6: L"AppVIsvSubsystems64.dll" + 0000000000078EA6.
@@ -45,6 +47,7 @@ def main() -> int:
         "exit status": run.returncode == 0,
         "loop is counted once": f"x{ROUNDS}" in text and text.count("handle_syscall_fault code=") <= 2,
         "summary stays small": len(text.splitlines()) < 200,
+        "time padded with a space": "99.500 x1       thread 0020:0300 c0000094 winhttp.dll+0x10" in text,
         "office exception with module": "e0000002 kernelbase.dll+0xd957" in text,
         "C++ exceptions are left out of the list": "e06d7363 kernelbase" not in text,
         "failed winedbg is reported": "ล้มหลัง attach" in text,
