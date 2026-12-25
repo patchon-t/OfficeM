@@ -5,7 +5,7 @@
 ทำให้ Microsoft 365 ตัวจริงใช้งานได้บน Linux ผ่าน Wine และ Bottles โดยไม่ใช้ Windows VM
 เริ่มที่ Word ก่อน แล้วค่อย Excel และ PowerPoint
 
-> **โปรเจกต์ทดลอง** ยังไม่ผ่านการทดสอบกับ Office จริง อย่าใช้กับงานสำคัญ
+> **โปรเจกต์ทดลอง** ติดตั้งและเปิด Word ได้แล้ว แต่ Word ยังแครช อย่าใช้กับงานสำคัญ
 > โปรเจกต์นี้ไม่เกี่ยวข้องกับ Microsoft, Bottles, Soda หรือ Wine และไม่ได้รับการรับรองจากโครงการเหล่านั้น
 
 ผลทดสอบล่าสุดอยู่ที่ [docs/status.md](docs/status.md)
@@ -17,7 +17,7 @@
 - ไลเซนส์ Microsoft 365 ของคุณเอง ที่รวมสิทธิ์ติดตั้งแอปเดสก์ท็อป
 
 ตัวติดตั้งใน Bottles มีเฉพาะ **Business** และ **Enterprise**
-แผน Personal/Family ใช้ตัวติดตั้งคนละตัว ซึ่งยังไม่อยู่ในขั้นตอนของโปรเจกต์นี้
+แผน Personal ติดตั้งสำเร็จแล้วบนเครื่องทดสอบ แต่ยังไม่ได้เขียนขั้นตอนไว้ที่นี่
 
 ## วิธีติดตั้ง
 
@@ -63,6 +63,8 @@ cd OfficeM
 | [docs/status.md](docs/status.md) | อะไรทดสอบแล้ว ผลเป็นอย่างไร |
 | [docs/test-plan.md](docs/test-plan.md) | วิธีทดสอบ Word ทีละข้อ |
 | [docs/fixes.md](docs/fixes.md) | ปัญหาที่รู้และวิธีแก้ที่น่าลอง |
+| [docs/runner.md](docs/runner.md) | ติดตั้ง Wine ที่โปรเจกต์นี้สร้าง และวิธีย้อนกลับ |
+| [docs/csi-crash.md](docs/csi-crash.md) | เก็บข้อมูลเมื่อ Word แครชใน csi.dll |
 | [docs/handoff.md](docs/handoff.md) | งานที่ทำแล้วและจุดเริ่มของคนถัดไป |
 
 ## สัญญาอนุญาตและเครดิต
@@ -71,7 +73,8 @@ LGPL-2.1 ดู [LICENSE](LICENSE) ข้อมูลในโปรเจกต
 [Bottles และ Soda](https://github.com/bottlesdevs), [cpak](https://github.com/containerpak/cpak),
 [office-bringup](https://github.com/mouthmantra/office-bringup),
 [office365_flake](https://github.com/Tombert/office365_flake) และ [Wine](https://www.winehq.org)
-ยังไม่มีการคัดลอกโค้ดจากโปรเจกต์เหล่านี้
+runner สร้างจากซอร์สของ office-bringup (LGPL-2.1) และแพตช์ใน `patches/` แก้ซอร์สของ Wine จากที่นั่น
+ซึ่งส่วน Windows.UI.Composition เขียนโดย Mirko Brombin
 
 ---
 
@@ -80,7 +83,7 @@ LGPL-2.1 ดู [LICENSE](LICENSE) ข้อมูลในโปรเจกต
 Running the real Microsoft 365 desktop apps on Linux through Wine and Bottles, without a
 Windows VM. Word first, then Excel and PowerPoint.
 
-> **Experimental.** Nothing here has been tested with a real Office install yet. Don't rely on it.
+> **Experimental.** Word installs and opens, but still crashes. Don't rely on it.
 > Not affiliated with or endorsed by Microsoft, Bottles, Soda or Wine.
 
 Current results: [docs/status.md](docs/status.md) (the documents are in Thai).
@@ -88,7 +91,8 @@ Current results: [docs/status.md](docs/status.md) (the documents are in Thai).
 **You need:** x86_64 Linux (Ubuntu is the main target), about 30 GB free on a Linux
 filesystem and 8 GB of RAM (our estimates), and your own Microsoft 365 licence that includes
 the desktop apps. Bottles has installers for **Business** and **Enterprise** only;
-Personal/Family plans use a different installer that these steps don't cover yet.
+a Personal plan was installed on the test machine, but the steps aren't written down here yet.
+The project's own Wine build is described in [docs/runner.md](docs/runner.md); it is untested with Office.
 
 Get the project:
 
@@ -125,5 +129,5 @@ Then, in Bottles:
 
 Office is downloaded from Microsoft. This repository contains no Office files or fonts.
 
-**License:** LGPL-2.1, see [LICENSE](LICENSE). Credits are listed in the Thai section above;
-no code has been copied from those projects so far.
+**License:** LGPL-2.1, see [LICENSE](LICENSE). Credits are listed in the Thai section above.
+The runner is built from office-bringup (LGPL-2.1), and `patches/` modifies its Wine source.

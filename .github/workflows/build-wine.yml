@@ -1,0 +1,133 @@
+# สร้าง runner จาก office-bringup (https://github.com/mouthmantra/office-bringup, LGPL-2.1)
+# แล้วใส่แพตช์ของเราใน patches/ ทับ ขั้นตอนติดตั้งอยู่ใน docs/runner.md
+name: build-wine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, claude/build-wine]
+    paths:
+      - .github/workflows/build-wine.yml
+      - patches/**
+      - tools/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-wine-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BRINGUP_COMMIT: e47c54281648261aadb2d24f77a3f65676b0698e
+  # Bottles 67.12 ใช้ GNOME 50 runtime ซึ่งมี glibc 2.42
+  MAX_GLIBC: "2.42"
+  RUNNER_NAME: office-on-wine
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:sid
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    env:
+      CFLAGS: -O2 -g0
+      CROSSCFLAGS: -O2 -g0
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - name: Install build packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git curl ca-certificates xz-utils zstd file \
+            gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 binutils-mingw-w64 \
+            bison flex autoconf gettext perl python3 pkg-config ccache \
+            libgnutls28-dev libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev \
+            libxinerama-dev libxext-dev libxrender-dev libxxf86vm-dev libgl-dev libegl-dev \
+            libvulkan-dev libwayland-dev libxkbcommon-dev libxkbregistry-dev libsdl2-dev \
+            libudev-dev libusb-1.0-0-dev libdbus-1-dev libkrb5-dev libpcsclite-dev \
+            libfontconfig-dev libfreetype-dev libgcrypt20-dev libcups2-dev \
+            xvfb xauth openbox libgl1-mesa-dri fonts-dejavu-core
+
+      - uses: actions/checkout@v6
+        with:
+          path: ours
+
+      - uses: actions/checkout@v6
+        with:
+          repository: mouthmantra/office-bringup
+          ref: ${{ env.BRINGUP_COMMIT }}
+          path: bringup
+
+      - uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-${{ env.BRINGUP_COMMIT }}-${{ github.run_id }}
+          restore-keys: ccache-${{ env.BRINGUP_COMMIT }}-
+
+      - name: Prepare source
+        working-directory: bringup
+        run: tools/build-wine.sh --source-only
+
+      - name: Apply our patches
+        run: |
+          shopt -s nullglob
+          git config --global --add safe.directory '*'
+          for p in "$PWD"/ours/patches/*.patch; do
+            echo "== ${p##*/}"
+            git -C bringup/wine-merged apply --verbose "$p"
+          done
+
+      - name: Build
+        working-directory: bringup
+        run: |
+          set +e
+          tools/build-wine.sh --skip-source 2>&1 | tee "$GITHUB_WORKSPACE/build.log" |
+            grep --line-buffered -E '^(==|runner ready|next:)|[Ee]rror| \*\*\* '
+          status=${PIPESTATUS[0]}
+          [ "$status" = 0 ] || tail -n 80 "$GITHUB_WORKSPACE/build.log"
+          ccache --show-stats
+          df -h .
+          exit "$status"
+
+      - name: Check glibc requirement
+        run: ours/tools/check-glibc.sh bringup/dist-merged "$MAX_GLIBC"
+
+      - name: Test on Xvfb
+        run: |
+          xvfb-run -a -s '-screen 0 1280x800x24' \
+            ours/tools/test-runner.sh bringup
+
+      - name: Package
+        run: |
+          mkdir -p "pack/$RUNNER_NAME"
+          mv bringup/{dist-merged,icu68,tools,patches,wine,LICENSE} "pack/$RUNNER_NAME/"
+          cp -r ours/patches "pack/$RUNNER_NAME/patches-office-on-wine"
+          {
+            echo "office-on-wine $GITHUB_SHA"
+            echo "office-bringup $BRINGUP_COMMIT https://github.com/mouthmantra/office-bringup (LGPL-2.1)"
+          } > "pack/$RUNNER_NAME/SOURCE"
+          tar -C pack -c "$RUNNER_NAME" | zstd -T0 -12 -o "$RUNNER_NAME.tar.zst"
+          sha256sum "$RUNNER_NAME.tar.zst" | tee "$RUNNER_NAME.tar.zst.sha256"
+          ls -lh "$RUNNER_NAME.tar.zst"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.RUNNER_NAME }}
+          path: |
+            office-on-wine.tar.zst
+            office-on-wine.tar.zst.sha256
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
