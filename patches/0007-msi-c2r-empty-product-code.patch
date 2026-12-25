@@ -1,0 +1,39 @@
+msi: Find Click-to-Run components when the product code is empty.
+
+ใส่ทับซอร์สของ office-bringup e47c5428 (Proton Wine 66fd96e3 + Soda + patches/series)
+ต้องมีโค้ดอ่าน C2RManifest ของ Soda ซึ่งอยู่ในซอร์สนั้นแล้ว
+LGPL-2.1-or-later เหมือน Wine
+
+ระหว่างเปิด Excel รหัสผลิตภัณฑ์ที่ Office เก็บไว้กลายเป็นสตริงว่าง แล้วใช้ค่านั้นถามที่อยู่ของ ExcelCopilot.js
+ด้วย MsiGetComponentPathW Wine ตอบ INSTALLSTATE_INVALIDARG แล้ว Excel สั่งปิดตัวเองด้วย 0x1e2634db
+แพตช์นี้หารหัสจาก C2RManifest.*.xml เมื่อรหัสว่าง ถ้าไม่มี Office แบบ Click-to-Run หรือไม่รู้จัก component ยังตอบ error เดิม
+
+นี่เป็นการผ่อนให้ Wine ยอมรับค่าว่าง ยังไม่รู้ว่าทำไมรหัสกลายเป็นค่าว่าง
+
+ทดสอบด้วย tools/msi-component-check.c
+
+diff --git a/dlls/msi/msi.c b/dlls/msi/msi.c
+index 0ef1cd6..322d48e 100644
+--- a/dlls/msi/msi.c
++++ b/dlls/msi/msi.c
+@@ -2773,6 +2773,7 @@ static INSTALLSTATE MSI_GetComponentPath( const WCHAR *szProduct, const WCHAR *s
+                                           awstring *lpPathBuf, DWORD *pcchBuf )
+ {
+     WCHAR *path = NULL, squashed_pc[SQUASHED_GUID_SIZE], squashed_comp[SQUASHED_GUID_SIZE];
++    WCHAR c2r_product[GUID_SIZE];
+     HKEY hkey;
+     INSTALLSTATE state;
+     DWORD version;
+@@ -2780,6 +2781,12 @@ static INSTALLSTATE MSI_GetComponentPath( const WCHAR *szProduct, const WCHAR *s
+     if (!szProduct || !szComponent)
+         return INSTALLSTATE_INVALIDARG;
+ 
++    /* Click-to-Run Office clears its own product code while starting, and then
++     * still asks for its components */
++    if (!*szProduct && (ctx & MSIINSTALLCONTEXT_MACHINE) &&
++        !msi_get_c2r_product_code( szComponent, c2r_product ))
++        szProduct = c2r_product;
++
+     if (lpPathBuf->str.w && !pcchBuf)
+         return INSTALLSTATE_INVALIDARG;
+ 

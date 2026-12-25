@@ -145,4 +145,12 @@ App-V เขียนผลการแจ้งเตือน registry กล�
 คาดว่าเป็นสาเหตุที่ PowerPoint ปิดเองและเธรดของ Word แครช แพตช์ใช้ตัวแปร static สำหรับคำขอแบบ async แทน
 ดูข้อ 2 ใน [word-crash.md](word-crash.md)
 
-ทดสอบด้วย `tools/reg-notify-check.c`: ล้มก่อนแพตช์ ผ่านหลังแพตช์ **ยังไม่ได้ลองกับ Office**
+ทดสอบด้วย `tools/reg-notify-check.c`: ล้มก่อนแพตช์ ผ่านหลังแพตช์ กับ `oow-fix` แครชนี้ไม่เกิดอีกใน PowerPoint และ Excel อย่างละ 1 รอบ
+
+### 0007-msi-c2r-empty-product-code
+
+Excel ถามที่อยู่ของ `ExcelCopilot.js` โดยส่งรหัสผลิตภัณฑ์ว่าง Wine ปฏิเสธ แล้ว Excel สั่งปิดตัวเองด้วย `0x1e2634db`
+แพตช์ให้ Wine หารหัสจาก `C2RManifest.*.xml` แทน เป็นการแก้ที่ปลายเหตุ ยังไม่รู้ว่าทำไมรหัสหาย
+ดู [excel-powerpoint.md](excel-powerpoint.md)
+
+ทดสอบด้วย `tools/msi-component-check.c`: ล้มก่อนแพตช์ ผ่านหลังแพตช์ **ยังไม่ได้ลองกับ Excel**
