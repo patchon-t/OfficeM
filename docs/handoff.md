@@ -1,6 +1,6 @@
 # ส่งต่องาน: เว็บ → Terminal
 
-วันที่ 24 ธ.ค. 2026
+วันที่ 25 ธ.ค. 2026
 
 ## ทำแล้ว
 
@@ -9,8 +9,9 @@
 - `tools/crash-summary.py` สรุป log แครชโดยตัดข้อความส่วนตัว ทดสอบกับ log จำลองเท่านั้น
 - วิธีติดตั้ง runner และย้อนกลับ ดู [runner.md](runner.md)
 
-build, `wineboot`, `layered-child-race` และเทสต์แอนิเมชันผ่านในคอนเทนเนอร์ Ubuntu 24.04
-**ยังไม่ได้รันบน GitHub Actions** จึงยังไม่มี artifact ให้ดาวน์โหลด
+build, `wineboot`, `layered-child-race` และเทสต์แอนิเมชันผ่านทั้งในคอนเทนเนอร์ Ubuntu 24.04 และบน GitHub Actions
+ดาวน์โหลด runner ได้จาก [รอบ 51714482073](https://github.com/patchon-t/OfficeM/actions/runs/51714482073) ถึงราว 25 มี.ค. 2027
+สองรอบแรก อัปโหลดไม่ได้เพราะชื่อตัวแปร `RUNNER_NAME` ชนกับของ GitHub แก้แล้ว
 ขั้นตอนใน runner.md ลองกับ bottle จำลองแล้ว ทั้งติดตั้งและคืนไฟล์สำรอง ยังไม่ได้ลองกับ Bottles จริง
 
 ## ยังไม่รู้

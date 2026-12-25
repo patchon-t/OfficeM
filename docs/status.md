@@ -63,15 +63,20 @@
 runner จาก [build-wine.yml](../.github/workflows/build-wine.yml) **ยังไม่ทดสอบกับ Office**
 ตารางข้างบนเป็นผลของ Soda ทั้งหมด
 
-ทดสอบในคอนเทนเนอร์ Ubuntu 24.04 บน Xvfb เท่านั้น:
+ทดสอบบน Xvfb เท่านั้น ผลจาก [GitHub Actions รอบ 51714482073](https://github.com/patchon-t/OfficeM/actions/runs/51714482073) (`debian:sid`, 25 ธ.ค. 2026):
 
 | เรื่อง | ผล |
 |---|---|
-| build และ install | ผ่าน |
+| build และ install รวม wine-mono และ ICU 68 | ผ่าน |
 | ต้องการ glibc ไม่เกิน 2.42 | ผ่าน (2.38) |
 | `wineboot` | ผ่าน |
 | `layered-child-race` | ผ่าน 3 รอบ |
 | แอนิเมชัน Opacity และ Offset | ผ่าน |
+| แพ็กและอัปโหลด `office-on-wine.tar.zst` | ผ่าน (218 MB) ยังไม่ได้ดาวน์โหลดมาตรวจซ้ำ |
+
+เทสต์ที่รันเฉพาะในคอนเทนเนอร์ Ubuntu 24.04 ไม่ได้อยู่ใน workflow:
+
+| เรื่อง | ผล |
+|---|---|
+| `windows.ui:composition` ของ Wine | ล้ม 1 จาก 171 ข้อ เป็นข้อเดียวกันทั้งก่อนและหลังแพตช์ |
 | `run-tests.sh` ของ office-bringup | msxml ผ่าน 4 ชุด ส่วน API ล้ม 5 ข้อ (ตำแหน่งเมนู 2, message filter 1, `SetFileShortNameW` 2) ไม่ใช่ส่วนที่แพตช์เราแก้ |
-| ดาวน์โหลด wine-mono และ ICU 68 | ไม่ได้ทดสอบ เครือข่ายของคอนเทนเนอร์ไม่อนุญาต |
-| GitHub Actions (debian:sid) | ยังไม่ได้รัน |

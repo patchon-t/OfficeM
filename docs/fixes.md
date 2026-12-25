@@ -98,7 +98,8 @@ override ที่บันทึกไว้ขาดสิทธิ์ `secret
 แพตช์นี้ทำให้ Opacity, Offset และ Offset.X/Y/Z เปลี่ยนตามเวลา รองรับ easing, delay, วนซ้ำ และการหยุด
 และให้ ScopedBatch แจ้ง Completed เมื่อแอนิเมชันจบ
 
-ทดสอบด้วย `tools/composition-animation-check.c` บน Xvfb ในคอนเทนเนอร์ Ubuntu 24.04 โดยอ่านสีจากหน้าจอ:
+ทดสอบด้วย `tools/composition-animation-check.c` บน Xvfb โดยอ่านสีจากหน้าจอ ตัวเลขมาจากคอนเทนเนอร์ Ubuntu 24.04
+และเทสต์เดียวกันผ่านบน GitHub Actions (`debian:sid`) ด้วย:
 
 | | โค้ดเดิม | หลังแพตช์ |
 |---|---|---|
